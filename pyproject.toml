@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "plasmatti"
+version = "1.0.0"
+description = "Open-source post-processing of ICP-OES results: identification, drift and blank correction, wavelength choice, reports with every calculation explained"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "GPL-3.0-only"}
+authors = [
+    {name = "Farzad Jafarihonar"},
+    {name = "Luis Bezerra"},
+    {name = "Emil Vainio"},
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Chemistry",
+]
+dependencies = ["openpyxl>=3.1", "PyMuPDF>=1.23"]
+
+[project.optional-dependencies]
+desktop = ["PySide6>=6.5"]
+xls = ["xlrd>=2.0.1"]
+
+[project.scripts]
+plasmatti = "plasmatti.app:run"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+plasmatti = ["data/*", "data/*/*"]

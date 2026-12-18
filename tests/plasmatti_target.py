@@ -1,0 +1,19 @@
+"""The tests run the package in src/.
+
+    python -m unittest discover -s tests
+"""
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load():
+    """(module with every name of Plasmatti, command that starts it, environment for that command)."""
+    src = str(ROOT / 'src')
+    if src not in sys.path:
+        sys.path.insert(0, src)
+    import plasmatti.everything as everything
+    env = dict(os.environ, PYTHONPATH=src + os.pathsep + os.environ.get('PYTHONPATH', ''))
+    return everything, [sys.executable, '-m', 'plasmatti'], env

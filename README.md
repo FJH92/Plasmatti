@@ -1,7 +1,7 @@
 # Plasmatti
 
 **Current version:** v1.0.0
-**Latest version file:** `src/plasmatti.py`
+**Program:** the package `src/plasmatti/`
 
 Plasmatti is an open-source Python desktop application for automated post-acquisition processing of inductively coupled plasma optical emission spectrometry (ICP-OES) data.
 
@@ -22,7 +22,7 @@ Plasmatti carries out these steps through a guided wizard that needs no programm
 ## Main features
 
 * read PerkinElmer Optima replicate reports (CSV and text-based PDF) directly
-* import data from other instruments in a documented CSV format (see below)
+* import the exports of other instruments' software: Thermo Qtegra is recognised, any other layout is described once in a column dialog and remembered (see below)
 * find and recognize the autosampler file and the dissolution file of a session by their content
 * compare calibration and sample concentrations so that no dilution or mass factor is applied twice
 * never turn instrument errors, such as saturated readings, into numbers
@@ -30,7 +30,7 @@ Plasmatti carries out these steps through a guided wizard that needs no programm
 * fill in dilutions, masses, and final volumes from sample names or the dissolution file, with their source
 * correct for drift for each sample by interpolating the blank and the standards measured before and after the samples
 * choose the emission line and view from the standards and a built-in limit table
-* treat outlying replicates with Dixon's Q test (95 %) or other stated rules
+* treat outlying replicates with Dixon's Q test (95 %), applied once and only to results above the limit
 * calculate results on another emission line when the chosen one has no value, if the two lines agree
 * report liquids in mg/L and solids in mg/kg, optionally on a dry basis
 * compare each result with its reporting limit (LOQ) and mark results above the highest standard or corrected with a deviating standard
@@ -45,9 +45,15 @@ Plasmatti carries out these steps through a guided wizard that needs no programm
 
 ## Repository contents
 
-* `src/plasmatti.py` – the program, as one file (the built-in limit table, demonstration sessions, logo, and icon are included)
-* `sample_data/` – the two demonstration sessions as files
-* `requirements.txt` – required Python packages
+* `src/plasmatti/` – the program, as a Python package (see "Layout of the package" below)
+* `src/plasmatti/data/` – the built-in limit table, the logo, and the demonstration sessions
+* `tools/make_vendor_demos.py` – writes the invented demonstration exports of other instruments
+* `docs/project_file.md` – description of the project file, field by field
+* `docs/threshold_tests.md` – the thresholds of the calculation rules tested on the laboratory's runs
+* `docs/comparison_table.md` – what other ICP-OES programs do after the measurement, with sources
+* `tests/` – automatic tests
+* `sample_data/` – the demonstration sessions as files: liquid, solid, and in the export layouts of other instruments (the same files are in `src/plasmatti/data`)
+* `pyproject.toml` – package description and required Python packages
 * `CHANGELOG` – changes in each version
 * `CITATION.md` – how to cite Plasmatti
 * `LICENSE` – software license
@@ -67,36 +73,32 @@ Plasmatti runs on Windows and Linux.
 
 1. Install Python 3.10 or newer.
 2. Clone or download this repository.
-3. Install the required packages:
+3. In the repository folder, install Plasmatti with the desktop application:
 
 ```bash
-pip install -r requirements.txt
+pip install ".[desktop]"
 ```
 
-Alternatively, on Windows:
-
-```bash
-py -m pip install PySide6 openpyxl PyMuPDF
-```
+Without `[desktop]`, only the command line is installed (PySide6 is then not needed). Add `xls` for older `.xls` files: `pip install ".[desktop,xls]"`.
 
 ## How to run
 
 Start the desktop application:
 
 ```bash
-python src/plasmatti.py
+plasmatti
 ```
 
-On Windows, this may also be run with:
+or
 
 ```bash
-py src/plasmatti.py
+python -m plasmatti
 ```
 
 To check the installation without opening a window, run the built-in demo check:
 
 ```bash
-python src/plasmatti.py --check-demo
+plasmatti --check-demo
 ```
 
 ## Command line
@@ -104,32 +106,104 @@ python src/plasmatti.py --check-demo
 The command-line interface uses the same calculation engine as the desktop application and does not need PySide6. To see its options:
 
 ```bash
-python src/plasmatti.py analyze --help
+plasmatti analyze --help
 ```
 
 For example, to process the built-in liquid demonstration session and save the outputs and the project file:
 
 ```bash
-python src/plasmatti.py analyze --demo --output results --save-project
+plasmatti analyze --demo --output results --save-project
 ```
 
 The other commands are `history` (list the run folders in a ZIP file or directory) and `methods` (list the bundled method tables).
 
+## Using Plasmatti from Python
+
+The calculation engine can be used from Python without the desktop application (PySide6 is not needed). The steps are the same as in the window: import the files, check the run, confirm the sample preparation, calculate, and save. This example uses the files of the liquid demonstration session (`src/plasmatti/data/demo`):
+
+```python
+from plasmatti import core, history, identification, importers, preparation, workbooks
+
+files = ['Demo session replicates as csv.csv', 'Autosampler file.csv']
+details = {}
+readings, notes = importers.load_files(files, autosampler_path='Autosampler file.csv', details=details)
+project = core.make_project(readings, files, warnings=notes, source_comparison=details)
+
+report = identification.inspect_run(project)          # open questions about the run, if any
+for issue in report['issues']:
+    print(issue['message'])
+
+# confirm the sample preparation: here liquid samples, with the dilutions written in the sample names
+preparation.confirm_current(project, sample_type='Liquid', accept_suggestions=True,
+                            source='Confirmed in my script')
+
+analysis = identification.analyze_identified(project)
+for r in analysis.results:
+    print(r.report_name, r.element, r.reported, r.units, r.category)
+
+history.save_project(project, 'Run.plasmati.json')
+outputs = workbooks.export_analysis(project, analysis, 'results')
+print(outputs['Folder'])
+```
+
+`inspect_run` lists what Plasmatti cannot decide alone (for example a measurement whose role is unclear); `analyze_identified` refuses to calculate while such a question is open. Each result has its value as text (`reported`), its SD (`sd_display`), its unit, its category (`ok`, `below_limit`, `attention` or `blocked`), and the flags, marks and notes that explain it. The project file is described in `docs/project_file.md`.
+
 ## Windows executable
 
-For users who do not want to run the Python source code directly, a Windows executable may be provided as a GitHub release asset. Use the GitHub Releases page to download it when available.
+For users who do not want to install Python, a Windows executable may be provided as a GitHub release asset. Use the GitHub Releases page to download it when available.
 
-You can also build it yourself. Start Plasmatti from the `.py` file and click **Create Plasmatti.exe** on the welcome page, or run:
+You can also build it yourself on Windows. Click **Create Plasmatti.exe** on the welcome page, or run:
 
 ```bash
-python src/plasmatti.py --make-exe
+plasmatti --make-exe
 ```
+
+The program icon is made from the logo when the executable is built.
+
+## Layout of the package
+
+| Module | Contents |
+|---|---|
+| `resources` | access to the data files |
+| `tables` | element and wavelength tables, the limit table |
+| `recognition` | sample-name patterns |
+| `core` | data model, run design, calibration, corrections, results |
+| `vendor_exports` | exports of other instruments' software |
+| `methods` | method tables |
+| `winlab_db` | WinLab32 result databases |
+| `spectra` | spectral windows and wavelength choice |
+| `importers` | reading of files |
+| `preparation` | masses, dilutions, and digestion data |
+| `dissolution_files` | dissolution (digestion) files |
+| `identification` | finding the files of a run |
+| `history` | run folders in ZIP files and directories |
+| `workbooks` | Excel and CSV outputs |
+| `explanations` | calculation explanations |
+| `word_report` | Word document of the calculation |
+| `build` | Windows executable |
+| `cli` | command line |
+| `gui.widgets`, `gui.wizard` | desktop application (PySide6) |
+| `app` | start of the program |
+
+The modules below `gui` do not need PySide6.
+
+## Tests
+
+Run the tests from the repository folder:
+
+```bash
+python -m unittest discover -s tests
+```
+
+The tests use the package in `src/`.
 
 ## Demo data
 
-Plasmatti includes two synthetic demonstration sessions, one with liquid samples and one with digested solid samples. They can be opened from the first step of the wizard with **Liquid demo** and **Solid demo**, and they are also available as files in `sample_data/`.
+Plasmatti includes two synthetic demonstration sessions, one with liquid samples and one with digested solid samples. They can be opened from the first step of the wizard with **Liquid demo** and **Solid demo**, and they are also in `src/plasmatti/data/demo` and `src/plasmatti/data/demo_solid`.
 
 The demonstration data are invented and do not come from real samples. Each session folder contains an `ABOUT_DEMO.txt` that explains what to look for.
+
+**Demos of other instruments** opens one invented run written in four export layouts: Agilent ICP Expert, Thermo Qtegra LabBook, Teledyne Leeman Prodigy, and a plain table with one row per replicate. The names of the software describe the layouts only; no file comes from these programs. The run has standards before, between and after the samples and a 5 % drift, and its `ABOUT_DEMO.txt` lists the invented true values to compare with the results.
 
 ## Typical workflow
 
@@ -150,19 +224,45 @@ Each export creates a new folder containing:
 * `ICP results - report.xlsx` – a black-and-white report for the researcher
 * `Detailed explanations.docx` – a Word report that explains every rule with its formula and works out the results with the numbers of the session
 * `Detailed calculations.xlsx` – every replicate, blank, standard, and decision
-* `Project.plasmati.json` – the project file, which can be reopened and recalculated
+* `Project.plasmati.json` – the project file, which can be reopened and recalculated; its fields are described in `docs/project_file.md`
 
-## CSV format for other instruments
+Every output file carries the citation of Plasmatti, including the project file and the optional results CSV (as its last row). The report for the researcher keeps the marks ↑ (above the highest standard) and † (corrected with a standard more than 10 % from its nominal value) with a one-line legend, and states when the data are a demo or the export is for review only.
 
-Data from instruments other than PerkinElmer Optima can be imported as a CSV file with one row per measurement and emission line. Column names are not case sensitive.
+Checks on each result:
+
+* **Precision after blank subtraction.** A quantified result whose replicate RSD after the blank is subtracted is above 10 % needs attention. At the limit of quantification, LOQ = 10 s (Eurachem 2025, §5.3; ICH Q2(R2) §3.2.3), the RSD is about 10 %, so a result above the limit should not be less precise than that.
+* **Limits after a spectral-window change.** When a wavelength is worked out again from the spectra with another integration window, its reporting limit is still the one determined with the instrument's window. Its results are marked for confirming the limit (EPA 40 CFR Part 136 Appendix B and Method 6010D ask for limits determined with the same processing as the samples).
+* **Solid samples with a limit per sample.** The report shows one average limit per element when the samples' limits are close, but a result below its own sample's limit is always shown as "<" that limit.
+
+## Data from other instruments
+
+Plasmatti reads the CSV, TXT or Excel export of another instrument's software as a table.
+
+* **Recognised layouts.** The detailed export of Agilent ICP Expert (columns `Label`, `Type`, `Element`, `Element Label`, `Unadjusted Data`, `Concentration`, `Unit` and the `Concentration Replicate` columns), the LabBook export of Thermo Qtegra (columns `ExtCal.Average`, `ExtCal.STD` and, if exported, `ExtCal.StandardConcentration`) and long tables whose column names are common ones (for example `Solution Label`, `Element`, `Soln Conc`, or the Teledyne Leeman Prodigy columns `Sample ID`, `Line`, `Conc.`, `Units`) are read without questions.
+* **Agilent ICP Expert.** Rows of type `STD` are the instrument's calibration solutions: their concentrations are nominal values, so they are not imported as measurements, but a solution measured later as a sample with the same name is a standard with these concentrations. Internal-standard rows (unit `Ratio`) are left out. When the same line appears twice in one solution (two internal standards), the first row is used and the import notes say so. `Concentration` includes the weight, volume and dilution set in ICP Expert, while `Unadjusted Data` is the measured solution. Where the two differ, Plasmatti uses the measured solution, like the blanks and standards, and divides the replicates by the instrument's factor. The factor must be the same for every line of the solution, within the rounding of the exported numbers; otherwise the solution is not calculated. Enter the dilution of such samples in step 3, as for any other sample.
+* **Any other layout.** Plasmatti shows the file and asks once which rows and columns hold the solution names, the emission lines, the concentrations and, if given, the standard deviations, the single replicates, the standards' nominal concentrations, the run order and the autosampler positions. It checks the choice on the whole file and saves it as a layout (in `%APPDATA%\Plasmatti\export_profiles.json` on Windows, `~/.config/Plasmatti/export_profiles.json` elsewhere), so the next file with the same columns is read without questions.
+* **Emission lines** can be written in the usual ways: `Ca 317.933 nm`, `Ca 317.933 (Axial)`, `Be 234.861 {144} (Radial)`, `Fe 238.204 [Radial]`. A view that is not written is recorded as `unknown`.
+* **Units.** Concentrations in ppm, mg/L, ppb, µg/L or ng/L are converted to mg/L. Amounts of substance (nM, µM, mM, M) are converted with the standard atomic weights of IUPAC CIAAW (abridged values, Prohaska et al. 2022, doi:10.1515/pac-2019-0603, with the 2024 revisions of Gd, Lu and Zr), and the import notes name the weights used. A file without units is not read: the unit must be in the export or chosen in the dialog. Single lines without a unit are left out, and the import notes name them.
+* **Concentrations in the solid.** Units such as `%`, `wt%`, `mg/kg` or `µg/g` mean that the instrument was calibrated with solid reference materials. The sample type is then *Solid, calibrated with solid standards*: the results are in mg/kg (1 % = 10,000 mg/kg; ppm in such a file is mg/kg), only the dilution is applied, and no mass or volume is used.
+* **Replicates in the name.** Rows named `name - 1`, `name - 2`, `name - 3` (as in Teledyne Leeman Prodigy exports) are joined into one measurement with these replicates. The column dialog has a tick box to keep them apart.
+* **Standards.** When the export gives the standards' nominal concentrations, those solutions are the standards, with these concentrations for each element; a later repeat with the same name gets the same values. A solution whose name only looks like a standard becomes a question.
+* **Means only.** When the export gives only the mean and standard deviation of each measurement, the replicate rules (such as Dixon's Q test) cannot be applied, and each result says so.
+* **Run design.** Standards can be measured before, between and after the samples: each sample is corrected with the standards nearest before and after it, and the samples after the last standards with those standards alone (no drift correction is then possible, and the result says so). One standard level is enough (a line through the blank and that standard), and so is one blank for the whole run (its reading is subtracted without interpolation). An element that no standard contains is not calculated, and the result says why. PerkinElmer runs keep the design checked with the laboratory's archive: standards before and after the samples.
+* **Drift solution.** A run without standards of an element (for example a Teledyne Leeman run calibrated in the instrument, whose export gives no standard concentrations) can be corrected with a drift solution: a solution of unknown, constant concentration measured again through the run. Solutions named `DRIFT` get this role; any solution can be given it in the Identification window. The instrument's own calibration is kept; each sample and blank is multiplied by the first drift reading divided by the drift reading at its position (interpolated by position between the drift readings around it), and then the blank is subtracted (Murray, Miller & Kryc 2000, ODP Technical Note 29). A drift reading that is not clearly measured (not above zero, or replicate RSD above 10 %) is not used. When no standard can choose between the wavelengths of an element, the preference order is used, or the first wavelength by name when there is none.
+* **No limit table.** When none of the measured lines is in the built-in limit table, the results are calculated without reporting limits, and each element uses its line with the best standard agreement. A limits file can be imported with the Method button.
+* **Dilution check.** An export usually gives one concentration per measurement, so Plasmatti cannot check that the instrument did not already apply a dilution or a weight; the import notes say so. The export should hold the concentration in the measured solution.
+
+### Plasmatti's own CSV format
+
+Data can also be written directly in Plasmatti's own format: one row per measurement and emission line. Column names are not case sensitive.
 
 | Column | Required | Content |
 |---|---|---|
-| `sequence` | yes | Position of the measurement in the run (1, 2, 3, …) |
+| `sequence` | yes | Position of the measurement in the run (1, 2, 3 and so on) |
 | `position` | yes | Autosampler position |
 | `sample_id` | yes | Name of the solution |
 | `channel` | yes | Element, wavelength in nm with three decimals, and view, for example `Ca 317.933 axial` (view: `axial`, `radial`, or `unknown`) |
-| `rep1`, `rep2`, … `repN` | one of these two | Concentration of each replicate in mg/L |
+| `rep1`, `rep2` to `repN` | one of these two | Concentration of each replicate in mg/L |
 | `mean_mg_l`, `sd_mg_l` | one of these two | Mean and standard deviation of the replicates in mg/L |
 | `rsd_pct` | no | Relative standard deviation in % |
 | `replicate_count` | no | Number of replicates, if not given by the `rep` columns |

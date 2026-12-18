@@ -11,6 +11,7 @@ env/
 build/
 dist/
 *.spec
+*.egg-info/
 
 # Installer and packaging leftovers
 pip-wheel-metadata/
@@ -52,3 +53,5 @@ methods_Elementti.txt
 *.exe
 *.plasmati.json
 !sample_data/**
+!src/plasmatti/data/**
+!docs/**

@@ -1,0 +1,777 @@
+"""Exports of other instruments' software (Agilent, Thermo Qtegra, Teledyne Leeman, other tables)."""
+from __future__ import annotations
+
+from collections import defaultdict
+from pathlib import Path
+from statistics import mean
+from statistics import stdev
+import csv
+import io
+import json
+import math
+import os
+import re
+import unicodedata
+
+from . import tables
+from . import core
+
+
+# --------------------------------------------------------------------------
+# Exports of other instruments (Thermo Qtegra, Agilent ICP Expert and others)
+# --------------------------------------------------------------------------
+# An export of another instrument's software is read as a table and turned into readings by a profile: which rows
+# hold the headers, which column holds the solution name, the emission line, the mean, the SD, the replicates and
+# the standards' nominal concentrations. Known layouts are recognised from their content; any other is described
+# once by the user in the column dialog and saved as a profile for the next file from the same instrument.
+
+VENDOR_UNITS = {'mg/l': 1.0, 'ppm': 1.0, 'mg/dm3': 1.0, 'µg/l': 1e-3, 'ug/l': 1e-3, 'μg/l': 1e-3, 'ppb': 1e-3,
+                'ng/l': 1e-6, 'ppt': 1e-6, 'g/l': 1e3}
+# Element, wavelength (nm), then any of: "nm", an order or line index in braces, a view. The view may be written in
+# parentheses or brackets, or after a space or a dash: "Ca 317.933 axial", "Be 234.861 {144} (Radial)",
+# "Ca 317.933 nm", "Ca317.933", "Ca (317.933 nm)", "Fe 238.204 [Radial]", "Na 589.592 nm - Axial".
+VENDOR_LINE_RE = re.compile(
+    r'^\s*([A-Z][a-z]?)\s*\(?\s*(\d{2,3}(?:[.,]\d{1,4})?)\s*(?:nm)?\s*\)?\s*(?:\{[^}]*\})?\s*[-–,]?\s*'
+    r'(?:[\(\[]\s*)?(axial|radial|ax|rad|aqueous[- ]?axial|aqueous[- ]?radial|dual|unknown)?(?:\s*[\)\]])?\s*'
+    r'(?:\{[^}]*\})?\s*$', re.I)
+VENDOR_PROFILE_VERSION = 1
+
+
+def vendor_channel(text):
+    """Plasmatti's name of an emission line ("Ca 317.933 axial") from the way another software writes it, or None.
+    Only a known element with a wavelength between 160 and 900 nm is taken; a view that is not written is "unknown"."""
+    m = VENDOR_LINE_RE.match(str(text or ''))
+    if not m:
+        return None
+    element = m.group(1)
+    if element not in identification.ELEMENTS:
+        return None
+    try:
+        wavelength = float(m.group(2).replace(',', '.'))
+    except ValueError:
+        return None
+    if not 160 <= wavelength <= 900:
+        return None
+    view = (m.group(3) or 'unknown').lower()
+    view = 'axial' if 'ax' in view else 'radial' if 'rad' in view else 'unknown'
+    return f'{element} {wavelength:.3f} {view}'
+
+
+# Abridged standard atomic weights (g/mol), CIAAW (IUPAC Commission on Isotopic Abundances and Atomic Weights),
+# ciaaw.org, as published after the 2024 revision of Gd, Lu and Zr; report: T. Prohaska et al., Standard atomic weights
+# of the elements 2021 (IUPAC Technical Report), Pure Appl. Chem. 94 (2022) 573-600, doi:10.1515/pac-2019-0603.
+# Used only to convert concentrations given as an amount of substance (µmol/L, mmol/L) to mg/L.
+ATOMIC_WEIGHTS = {
+    'H': 1.0080, 'He': 4.0026, 'Li': 6.94, 'Be': 9.0122, 'B': 10.81, 'C': 12.011, 'N': 14.007, 'O': 15.999,
+    'F': 18.998, 'Ne': 20.180, 'Na': 22.990, 'Mg': 24.305, 'Al': 26.982, 'Si': 28.085, 'P': 30.974, 'S': 32.06,
+    'Cl': 35.45, 'Ar': 39.95, 'K': 39.098, 'Ca': 40.078, 'Sc': 44.956, 'Ti': 47.867, 'V': 50.942, 'Cr': 51.996,
+    'Mn': 54.938, 'Fe': 55.845, 'Co': 58.933, 'Ni': 58.693, 'Cu': 63.546, 'Zn': 65.38, 'Ga': 69.723, 'Ge': 72.630,
+    'As': 74.922, 'Se': 78.971, 'Br': 79.904, 'Kr': 83.798, 'Rb': 85.468, 'Sr': 87.62, 'Y': 88.906, 'Zr': 91.222,
+    'Nb': 92.906, 'Mo': 95.95, 'Ru': 101.07, 'Rh': 102.91, 'Pd': 106.42, 'Ag': 107.87, 'Cd': 112.41, 'In': 114.82,
+    'Sn': 118.71, 'Sb': 121.76, 'Te': 127.60, 'I': 126.90, 'Xe': 131.29, 'Cs': 132.91, 'Ba': 137.33, 'La': 138.91,
+    'Ce': 140.12, 'Pr': 140.91, 'Nd': 144.24, 'Sm': 150.36, 'Eu': 151.96, 'Gd': 157.25, 'Tb': 158.93, 'Dy': 162.50,
+    'Ho': 164.93, 'Er': 167.26, 'Tm': 168.93, 'Yb': 173.05, 'Lu': 174.97, 'Hf': 178.49, 'Ta': 180.95, 'W': 183.84,
+    'Re': 186.21, 'Os': 190.23, 'Ir': 192.22, 'Pt': 195.08, 'Au': 196.97, 'Hg': 200.59, 'Tl': 204.38, 'Pb': 207.2,
+    'Bi': 208.98, 'Th': 232.04, 'Pa': 231.04, 'U': 238.03,
+}
+# An amount of substance per litre, as mmol/L per unit (mg/L = mmol/L x g/mol). "Um" is how some software writes µM.
+VENDOR_MOLAR_UNITS = {'nmol/l': 1e-6, 'nm': 1e-6, 'µmol/l': 1e-3, 'umol/l': 1e-3, 'µm': 1e-3, 'um': 1e-3,
+                      'mmol/l': 1.0, 'mm': 1.0, 'mol/l': 1e3, 'm': 1e3}
+
+
+def _unit_tokens(text):
+    t = unicodedata.normalize('NFKC', str(text or '')).casefold().replace(' ', '')
+    return t.replace('μ', 'µ')
+
+
+def vendor_molar_unit(text):
+    """The unit, when the text gives an amount of substance per litre (µM, mmol/L), or None."""
+    t = _unit_tokens(text)
+    for unit in sorted(VENDOR_MOLAR_UNITS, key=len, reverse=True):
+        if re.search(r'(?<![a-zµ/])' + re.escape(unit) + r'(?![a-z0-9/])', t):
+            return unit
+    return None
+
+
+# Concentrations in the solid sample (an instrument calibrated with solid reference materials), to mg/kg.
+VENDOR_SOLID_UNITS = {'wt%': 1e4, '%': 1e4, 'g/kg': 1e3, 'mg/kg': 1.0, 'µg/g': 1.0, 'ug/g': 1.0, 'ppm': 1.0,
+                      'µg/kg': 1e-3, 'ug/kg': 1e-3, 'ppb': 1e-3}
+SOLID_ONLY_UNITS = ('wt%', '%', 'g/kg', 'mg/kg', 'µg/g', 'ug/g', 'µg/kg', 'ug/kg')
+
+
+def vendor_solid_unit(text):
+    """The unit, when the text names a concentration that exists only in a solid (%, mg/kg, µg/g), or None."""
+    t = _unit_tokens(text)
+    for unit in sorted(SOLID_ONLY_UNITS, key=len, reverse=True):
+        if re.search(r'(?<![a-zµ/])' + re.escape(unit) + r'(?![a-z0-9/])', t) or t == unit:
+            return unit
+    return None
+
+
+def vendor_unit_factor(text, element=None, solid=False):
+    """With solid=True (the export's concentrations are in the solid sample), the factor to mg/kg instead."""
+    if solid:
+        t = _unit_tokens(text)
+        for unit in sorted(VENDOR_SOLID_UNITS, key=len, reverse=True):
+            if re.search(r'(?<![a-zµ/])' + re.escape(unit) + r'(?![a-z0-9/])', t) or t == unit:
+                return VENDOR_SOLID_UNITS[unit]
+        return None
+    return _vendor_unit_factor_solution(text, element)
+
+
+def _vendor_unit_factor_solution(text, element=None):
+    """The factor to mg/L of a unit written in a header or a unit cell ("Y (ppb)", "Conc (µg/L)"), or None. An
+    amount of substance (µM, mmol/L) is converted with the element's standard atomic weight, so it needs the element."""
+    t = _unit_tokens(text)
+    for unit in sorted(VENDOR_UNITS, key=len, reverse=True):
+        if re.search(r'(?<![a-zµ])' + re.escape(unit.replace('μ', 'µ')) + r'(?![a-z0-9])', t):
+            return VENDOR_UNITS[unit]
+    molar = vendor_molar_unit(text)
+    if molar and element in ATOMIC_WEIGHTS:
+        return VENDOR_MOLAR_UNITS[molar] * ATOMIC_WEIGHTS[element]
+    return None
+
+
+def vendor_unit_known(text):
+    """True when the text names a unit Plasmatti can convert (a mass or an amount of substance per litre)."""
+    return vendor_unit_factor(text) is not None or vendor_molar_unit(text) is not None
+
+
+def read_vendor_table(path):
+    """The first sheet of a workbook, or a CSV or text file (separator and encoding found from the file), as rows of
+    cell texts. Numbers in a workbook are kept as numbers."""
+    p = Path(path)
+    if p.suffix.lower() in importers._SPREADSHEET:
+        sheets = tables.read_workbook(str(p))
+        if not sheets:
+            raise ValueError(f'{p.name}: the workbook has no sheet.')
+        sh = sheets[0]
+        return [[sh.cell(r, c) for c in range(sh.ncols)] for r in range(sh.nrows)]
+    raw = p.read_bytes()
+    for encoding in ('utf-8-sig', 'utf-16', 'cp1252'):
+        try:
+            text = raw.decode(encoding)
+            if encoding == 'utf-16' and not raw[:2] in (b'\xff\xfe', b'\xfe\xff'):
+                continue
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        raise ValueError(f'{p.name}: the file is not readable as text.')
+    sample = '\n'.join(text.splitlines()[:30])
+    counts = {d: sample.count(d) for d in (';', '\t', ',')}
+    delimiter = max(counts, key=lambda d: (counts[d], d == ';'))
+    return [row for row in csv.reader(io.StringIO(text), delimiter=delimiter)]
+
+
+def _cell_text(value):
+    if value is None:
+        return ''
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+def _vendor_number(value, decimal):
+    """A number from an export cell, or None when the cell is empty. Text that is not a number (an instrument flag
+    such as "OR", "uncal", "####") raises ValueError with the text."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value) if math.isfinite(float(value)) else None
+    text = _cell_text(value)
+    if not text or text in ('-', '--', 'n/a', 'N/A', 'NaN', 'nan'):
+        return None
+    return importers.number(text, decimal=decimal)
+
+
+def _vendor_decimal(rows, first):
+    """'comma' when the numbers of the export are written with a decimal comma (and no dots), otherwise 'dot'."""
+    comma = dot = 0
+    for row in rows[first:first + 40]:
+        for cell in row:
+            t = _cell_text(cell)
+            if re.fullmatch(r'-?\d+,\d+', t):
+                comma += 1
+            elif re.fullmatch(r'-?\d*\.\d+(?:[eE][-+]?\d+)?', t):
+                dot += 1
+    return 'comma' if comma and not dot else 'dot'
+
+
+QTEGRA_QUANTITIES = {'mean': 'ExtCal.Average', 'sd': 'ExtCal.STD', 'rsd': 'ExtCal.RSD',
+                     'nominal': 'ExtCal.StandardConcentration'}
+LONG_ALIASES = {
+    'label': ('solution label', 'sample label', 'sample id', 'sample name', 'sample', 'solution', 'label', 'name'),
+    'sequence': ('sequence', 'seq', 'seq.', 'run', 'run no', 'run number', 'measurement', '#', 'no', 'no.', 'index'),
+    'position': ('rack:tube', 'rack tube', 'position', 'pos', 'tube', 'vial', 'autosampler position', 'as position'),
+    'line': ('element', 'element label', 'analyte', 'analyte name', 'line', 'element line', 'wavelength', 'element/wavelength'),
+    'mean': ('soln conc', 'solution concentration', 'concentration', 'conc', 'conc.', 'mean', 'average', 'result',
+             'unadjusted data', 'value', 'conc (calib)', 'mean conc', 'soln conc.'),
+    'sd': ('sd', 'std', 'stdev', 'std dev', 'standard deviation', 'conc sd', 'sd conc'),
+    'rsd': ('%rsd', 'rsd', 'rsd %', '% rsd', 'rsd (%)'),
+    'replicate': ('replicate', 'replicate number', 'rep', 'rep.', 'replicate no'),
+    'nominal': ('standard concentration', 'std conc', 'stnd conc', 'nominal concentration', 'expected concentration',
+                'cal conc'),
+    'view': ('view', 'plasma view', 'viewing mode'),
+    'unit': ('units', 'unit', 'conc units', 'concentration units', 'calib units'),
+    'type': ('type', 'solution type', 'sample type'),
+}
+
+
+def _vendor_header_key(text):
+    t = unicodedata.normalize('NFKC', _cell_text(text)).casefold()
+    t = re.sub(r'\[[^\]]*\]|\((?:mg|µg|ug|μg|ng|g)/l\)|\((?:ppm|ppb|ppt)\)', '', t)
+    return re.sub(r'\s+', ' ', t).strip()
+
+
+def detect_vendor_profile(rows):
+    """A profile for a table whose layout Plasmatti recognises, or None (the user then describes it once)."""
+    for r, row in enumerate(rows[:12]):
+        texts = [_cell_text(c) for c in row]
+        if QTEGRA_QUANTITIES['mean'] in texts:
+            line_row = next((k for k in range(r + 1, min(r + 6, len(rows)))
+                             if sum(vendor_channel(c) is not None for c in rows[k]) >= 1), None)
+            if line_row is None:
+                return None
+            unit_row = next((k for k in range(line_row + 1, min(line_row + 3, len(rows)))
+                             if any(vendor_unit_known(c) for c in rows[k])), None)
+            first = (unit_row if unit_row is not None else line_row) + 1
+            return {'name': 'Thermo Qtegra LabBook export', 'version': VENDOR_PROFILE_VERSION, 'layout': 'wide',
+                    'quantity_row': r, 'line_row': line_row, 'unit_row': unit_row, 'first_data_row': first,
+                    'sequence_col': 0, 'label_col': 1, 'position_col': None,
+                    'quantities': dict(QTEGRA_QUANTITIES), 'default_unit': ''}
+    for r, row in enumerate(rows[:12]):
+        squeezed = [re.sub(r'[\s_]+', '', _cell_text(c)).casefold() for c in row]
+        if {'label', 'type', 'element', 'unadjusteddata', 'concentration', 'unit'} <= set(squeezed):
+            at = {k: i for i, k in reversed(list(enumerate(squeezed)))}
+            reps = sorted((int(m.group(1)), i) for i, k in enumerate(squeezed)
+                          for m in [re.fullmatch(r'concentrationreplicate(\d+)', k)] if m)
+            columns = {'label': at['label'], 'type': at['type'], 'line': at['element'], 'view': at.get('elementlabel'),
+                       'mean': at['concentration'], 'calibration': at['unadjusteddata'], 'unit': at['unit'],
+                       'sd': at.get('concentrationsd'), 'rsd': at.get('concentration%rsd', at.get('concentrationprsd')),
+                       'time': at.get('datetime')}
+            return {'name': 'Agilent ICP Expert export', 'version': VENDOR_PROFILE_VERSION, 'layout': 'long',
+                    'header_row': r, 'first_data_row': r + 1,
+                    'columns': {k: v for k, v in columns.items() if v is not None},
+                    'replicate_cols': [i for _, i in reps], 'standard_types': ['STD'], 'skip_units': ['Ratio'],
+                    'default_unit': ''}
+    for r, row in enumerate(rows[:12]):
+        keys = [_vendor_header_key(c) for c in row]
+        found = {}
+        for field_, aliases in LONG_ALIASES.items():
+            for c, k in enumerate(keys):
+                if k in aliases and c not in found.values():
+                    found[field_] = c
+                    break
+        if {'label', 'line', 'mean'} <= set(found):
+            unit = next((_cell_text(c) for c in row if vendor_unit_known(c)), '')
+            data = next((d for d in rows[r + 1:r + 6] if any(_cell_text(x) for x in d)), [])
+            line_cell = _cell_text(data[found['line']]) if found['line'] < len(data) else ''
+            if data and vendor_channel(line_cell) is None:
+                # the element and the wavelength in two columns ("Si" and "251.611")
+                wl = next((c for c, k in enumerate(keys) if k in ('wavelength', 'wavelength (nm)', 'wl', 'line (nm)')), None)
+                el = next((c for c, k in enumerate(keys) if k in ('element', 'analyte name', 'analyte', 'element name')
+                           and c < len(data) and _cell_text(data[c]) in identification.ELEMENTS), None)
+                if wl is not None and el is not None and vendor_channel(f'{_cell_text(data[el])} {_cell_text(data[wl])}'):
+                    found['line'], found['wavelength'] = el, wl
+            profile = {'name': 'Table with one row per solution and line', 'version': VENDOR_PROFILE_VERSION,
+                       'layout': 'long', 'header_row': r, 'first_data_row': r + 1,
+                       'columns': found, 'default_unit': unit or ''}
+            if 'type' in found:
+                # as in Agilent and Varian exports: a calibration standard's row holds its nominal concentration
+                profile['standard_types'] = ['STD', 'Std', 'Standard', 'Cal']
+            return profile
+    return None
+
+
+def _vendor_solutions_wide(rows, profile, decimal, problems):
+    """{solution index: {'label', 'sequence', 'position', 'lines': {channel: {'mean', 'sd', 'rsd', 'nominal',
+    'error', 'reps'}}}} from a table with one row per solution and the lines across."""
+    q_row = profile.get('quantity_row')
+    line_row = profile['line_row']
+    unit_row = profile.get('unit_row')
+    quantities = profile.get('quantities') or {'mean': None}
+    columns = defaultdict(dict)               # quantity field -> {column: channel}
+    factors, converted = {}, set()
+    for c, cell in enumerate(rows[line_row]):
+        channel = vendor_channel(cell)
+        if channel is None:
+            continue
+        quantity = _cell_text(rows[q_row][c]) if q_row is not None and c < len(rows[q_row]) else None
+        field_ = next((f for f, name in quantities.items() if name is None or name == quantity), None)
+        if field_ is None:
+            continue
+        if channel in columns[field_].values():
+            raise ValueError(f'The line "{_cell_text(cell)}" appears twice for the same quantity; Plasmatti cannot tell the '
+                             'two columns apart. Remove one of them from the export.')
+        columns[field_][c] = channel
+        unit = _cell_text(rows[unit_row][c]) if unit_row is not None and c < len(rows[unit_row]) else ''
+        element = channel.split()[0]
+        solid = bool(profile.get('_solid'))
+        factors[c] = (vendor_unit_factor(unit, element, solid) or vendor_unit_factor(profile.get('default_unit'), element, solid)
+                      or vendor_unit_factor(cell, element, solid))
+        if factors[c] is not None and not solid and not vendor_unit_factor(unit or profile.get('default_unit') or cell):
+            converted.add(element)
+    if not columns.get('mean'):
+        raise ValueError('No column of mean concentrations was found for any emission line.')
+    for field_ in ('mean', 'sd', 'nominal'):
+        for c, channel in columns.get(field_, {}).items():
+            if factors.get(c) is None:
+                unit = _cell_text(rows[unit_row][c]) if unit_row is not None and c < len(rows[unit_row]) else ''
+                raise ValueError(f'{channel}: ' + _vendor_unit_problem(unit, None))
+    solutions = {}
+    for r in range(profile['first_data_row'], len(rows)):
+        row = rows[r]
+        label = _cell_text(row[profile['label_col']]) if profile['label_col'] < len(row) else ''
+        if not label:
+            continue
+        index = len(solutions) + 1
+        seq = position = index
+        for key in ('sequence_col', 'position_col'):
+            col = profile.get(key)
+            if col is not None and col < len(row):
+                try:
+                    value = int(_vendor_number(row[col], 'dot'))
+                    seq, position = (value, position) if key == 'sequence_col' else (seq, value)
+                except (TypeError, ValueError):
+                    pass
+        lines = defaultdict(dict)
+        for field_, cols in columns.items():
+            for c, channel in cols.items():
+                cell = row[c] if c < len(row) else ''
+                try:
+                    value = _vendor_number(cell, decimal)
+                except ValueError:
+                    if field_ == 'mean':
+                        lines[channel]['error'] = f'The export gives "{_cell_text(cell)}" instead of a concentration.'
+                    continue
+                if value is None:
+                    continue
+                lines[channel][field_] = value if field_ == 'rsd' else value * factors[c]
+        solutions[index] = {'label': label, 'sequence': seq, 'position': position, 'lines': dict(lines), 'row': r + 1}
+    if converted:
+        problems.append(_molar_note(converted))
+    return solutions
+
+
+def _vendor_unit_problem(unit, row_number, solid=False):
+    """The message for a unit Plasmatti cannot turn into mg/L of the measured solution (or mg/kg of the solid)."""
+    where = f'Row {row_number}: ' if row_number else ''
+    if solid:
+        return (where + f'the export gives concentrations in the solid sample, and "{unit}" is not a unit of a '
+                'concentration in a solid that Plasmatti can convert to mg/kg (%, mg/kg, µg/g, ppm or ppb).')
+    if not unit:
+        return (where + 'the unit of the concentrations is not given. Plasmatti needs it (mg/L, ppm, µg/L or ppb) to '
+                'report mg/L.')
+    if vendor_molar_unit(unit):
+        return (where + f'the concentrations are in "{unit}", an amount of substance, and the element has no standard '
+                'atomic weight to convert it to mg/L; export the concentrations in mg/L, ppm, µg/L or ppb.')
+    return (where + f'the unit "{unit}" is not one Plasmatti can convert to mg/L (mg/L, ppm, µg/L, ppb or ng/L).')
+
+
+def _vendor_step(cell, decimal):
+    """The last decimal place of an exported number (0.01 for 0.17): its rounding is half of it."""
+    text = _cell_text(cell).replace(decimal or '.', '.').lower().split('e')[0]
+    places = len(text.split('.', 1)[1]) if '.' in text else 0
+    return 10.0 ** -min(places, 12)
+
+
+def _vendor_solutions_long(rows, profile, decimal, problems):
+    """The same structure from a table with one row per solution and line. The replicates can be rows (a replicate
+    number column) or columns (replicate_cols). Rows of a type in standard_types hold the standards' nominal
+    concentrations (as in an Agilent ICP Expert export), not measurements. Rows in a unit of skip_units (for example
+    the "Ratio" of an internal standard) are not concentrations and are left out."""
+    cols = profile['columns']
+    get = lambda row, f: row[cols[f]] if f in cols and cols[f] is not None and cols[f] < len(row) else ''
+    unit_text = profile.get('default_unit') or ''
+    standard_types = {t.casefold() for t in profile.get('standard_types') or []}
+    skip_units = {u.casefold() for u in profile.get('skip_units') or []}
+    rep_cols = [c for c in profile.get('replicate_cols') or [] if c is not None]
+    header = rows[profile['header_row']]
+    header_unit = {f: _cell_text(header[c]) for f, c in cols.items() if c is not None and c < len(header)}
+    solutions, current, seen_lines, converted = {}, None, set(), set()
+    repeated, no_unit = {}, {}
+    for r in range(profile['first_data_row'], len(rows)):
+        row = rows[r]
+        label = _cell_text(get(row, 'label'))
+        line_text = _cell_text(get(row, 'line'))
+        if not label and not line_text:
+            continue
+        if _cell_text(get(row, 'wavelength')):
+            line_text = f'{line_text} {_cell_text(get(row, "wavelength"))}'
+        view = re.search(r'axial|radial', _cell_text(get(row, 'view')), re.I)   # "Axial", or a label such as "Ca axial"
+        channel = vendor_channel(line_text)
+        if channel is not None and view and channel.endswith(' unknown'):
+            channel = channel[:-len('unknown')] + view.group(0).lower()
+        if channel is None:
+            problems.append(f'Row {r + 1}: "{line_text}" is not recognised as an emission line; the row is not used.')
+            continue
+        unit = _cell_text(get(row, 'unit')) or unit_text
+        if unit.casefold() in skip_units:
+            continue
+        if not unit and 'unit' in cols and not (header_unit.get('mean') and vendor_unit_known(header_unit.get('mean'))):
+            # a line without a unit (Teledyne Leeman exports leave it empty on lines that were not reported):
+            # its concentration cannot be read, so the line is left out
+            no_unit.setdefault(channel, r + 1)
+            continue
+        replicate = _cell_text(get(row, 'replicate'))
+        seq_text = _cell_text(get(row, 'sequence'))
+        key = seq_text or (label, _cell_text(get(row, 'time')))
+        has_key = bool(seq_text or _cell_text(get(row, 'time')))
+        new = (current is None or key != solutions[current]['key']
+               or (not has_key and channel in seen_lines and not replicate))
+        if not new and has_key and channel in seen_lines and not replicate:
+            # the same line twice in one solution (for example with two internal standards): the first row is used
+            repeated[channel] = repeated.get(channel, 0) + 1
+            continue
+        if new:
+            current = len(solutions) + 1
+            seen_lines = set()
+            seq = position = current
+            try:
+                seq = int(_vendor_number(seq_text, 'dot')) if seq_text else current
+            except (TypeError, ValueError):
+                pass
+            try:
+                position = int(_vendor_number(get(row, 'position'), 'dot'))
+            except (TypeError, ValueError):
+                position = seq
+            solutions[current] = {'label': label, 'sequence': seq, 'position': position, 'lines': {}, 'key': key,
+                                  'row': r + 1}
+        seen_lines.add(channel)
+        line = solutions[current]['lines'].setdefault(channel, {})
+        is_standard = bool(standard_types) and _cell_text(get(row, 'type')).casefold() in standard_types
+
+        def factor_for(f, element=channel.split()[0], solid=bool(profile.get('_solid'))):
+            factor = vendor_unit_factor(header_unit.get(f), element, solid) or vendor_unit_factor(unit, element, solid)
+            if factor is None:
+                raise ValueError(_vendor_unit_problem(unit, r + 1, solid))
+            if not solid and vendor_unit_factor(header_unit.get(f)) is None and vendor_unit_factor(unit) is None:
+                converted.add(element)
+            return factor
+        if is_standard:
+            # the concentration given for a calibration standard is its nominal value, not a measurement
+            for f in ('calibration', 'mean'):
+                try:
+                    value = _vendor_number(get(row, f), decimal)
+                except ValueError:
+                    value = None
+                if value is not None:
+                    line['nominal'] = value * factor_for(f)
+                    break
+            solutions[current]['instrument_calibration'] = True
+            continue
+        for f in ('mean', 'calibration', 'sd', 'rsd', 'nominal'):
+            cell = get(row, f)
+            try:
+                value = _vendor_number(cell, decimal)
+            except ValueError:
+                if f in ('mean', 'calibration') and not line.get('error'):
+                    line['error'] = f'The export gives "{_cell_text(cell)}" instead of a concentration.'
+                continue
+            if value is None:
+                continue
+            if f == 'rsd':
+                line[f] = value
+                continue
+            if replicate and f == 'mean':
+                line.setdefault('reps', []).append(value * factor_for(f))
+            else:
+                line[f] = value * factor_for(f)
+                if f in ('mean', 'calibration'):         # the rounding of the exported number, in mg/L
+                    line[f + '_step'] = _vendor_step(cell, decimal) * factor_for(f)
+        for c in rep_cols:
+            try:
+                value = _vendor_number(row[c] if c < len(row) else '', decimal)
+            except ValueError:
+                line['error'] = f'The export gives "{_cell_text(row[c])}" instead of a replicate concentration.'
+                continue
+            if value is not None:
+                line.setdefault('reps', []).append(value * factor_for('mean'))
+    if converted:
+        problems.append(_molar_note(converted))
+    if repeated:
+        problems.append('These lines appear more than once in the same solution (for example measured with two internal '
+                        'standards); the first row of each is used: ' + ', '.join(sorted(repeated)) + '.')
+    if no_unit and not solutions:
+        raise ValueError(_vendor_unit_problem('', min(no_unit.values()), bool(profile.get('_solid'))))
+    if no_unit:
+        problems.append('These lines have no unit in the export, so their concentrations are not imported: '
+                        + ', '.join(sorted(no_unit)) + '.')
+    return solutions
+
+
+def _molar_note(elements):
+    return ('Converted from an amount of substance (mol/L) to mg/L with the standard atomic weights of CIAAW (IUPAC): '
+            + ', '.join(f'{e} {ATOMIC_WEIGHTS[e]:g} g/mol' for e in sorted(elements)) + '.')
+
+
+NAME_REPLICATE_RE = re.compile(r'^(.*\S)\s+-\s+(\d{1,2})$')
+
+
+def _join_name_replicates(solutions, problems):
+    """Some software (Teledyne Leeman Prodigy) writes each replicate as its own solution: "DRIFT-1 - 1",
+    "DRIFT-1 - 2", "DRIFT-1 - 3". Rows that follow each other with the same name, numbered 1, 2, 3 and so on and with
+    the same emission lines, are joined into one measurement whose replicates are these values. Anything else
+    stays as it is."""
+    items = list(solutions.values())
+    out, i, joined = [], 0, 0
+    while i < len(items):
+        m = NAME_REPLICATE_RE.match(items[i]['label'])
+        group = [items[i]]
+        if m and m.group(2) == '1':
+            base = m.group(1)
+            while i + len(group) < len(items):
+                nxt = items[i + len(group)]
+                n = NAME_REPLICATE_RE.match(nxt['label'])
+                if not (n and n.group(1) == base and int(n.group(2)) == len(group) + 1
+                        and set(nxt['lines']) == set(group[0]['lines'])):
+                    break
+                group.append(nxt)
+        if len(group) >= 2 and all(not line.get('reps') for g in group for line in g['lines'].values()):
+            merged = {'label': m.group(1), 'sequence': group[0]['sequence'], 'position': group[0]['position'],
+                      'row': group[0]['row'], 'lines': {}}
+            for channel in group[0]['lines']:
+                lines = [g['lines'][channel] for g in group]
+                error = next((x['error'] for x in lines if x.get('error')), '')
+                line = {'reps': [x['mean'] for x in lines if 'mean' in x]} if not error else {'error': error}
+                nominal = next((x['nominal'] for x in lines if x.get('nominal')), None)
+                if nominal:
+                    line['nominal'] = nominal
+                merged['lines'][channel] = line
+            out.append(merged)
+            joined += 1
+            i += len(group)
+        else:
+            out.append(items[i])
+            i += 1
+    if joined:
+        problems.append(f'{joined} measurements were written as one row per replicate ("name - 1", "name - 2" and so on); '
+                        'the rows of each were joined into one measurement with these replicates.')
+    return {k: s for k, s in enumerate(out, 1)}
+
+
+def parse_vendor_table(path, profile=None):
+    """Readings from another instrument's export. Returns (Imported, standards): standards is {sequence: {element:
+    nominal mg/L}} when the export gives the standards' concentrations (the repeats of a standard with the same
+    name get the same values). Raises VendorLayoutUnknown when the layout is not recognised and no profile is given."""
+    rows = read_vendor_table(path)
+    if not rows:
+        raise ValueError(f'{Path(path).name}: the file is empty.')
+    profile = profile or detect_vendor_profile(rows)
+    if profile is None:
+        raise VendorLayoutUnknown(path, rows)
+    decimal = profile.get('decimal') or _vendor_decimal(rows, profile.get('first_data_row', 0))
+    problems = []
+    profile = dict(profile)
+    solid = profile.get('solid')
+    if solid is None:
+        # Concentrations in the solid (%, mg/kg): the instrument was calibrated with solid reference materials, and
+        # then every concentration of the export is in the solid, also one written as ppm.
+        if profile['layout'] == 'long':
+            c = profile['columns'].get('unit')
+            cells = [r[c] for r in rows[profile['first_data_row']:] if c is not None and c < len(r)]
+        else:
+            # only the units of the concentration columns (not of RSD or intensity columns)
+            u, q = profile.get('unit_row'), profile.get('quantity_row')
+            mean_name = (profile.get('quantities') or {}).get('mean')
+            cells = [rows[u][c] for c in range(len(rows[u]))
+                     if mean_name is None or (q is not None and c < len(rows[q]) and _cell_text(rows[q][c]) == mean_name)
+                     ] if u is not None else []
+        solid = any(vendor_solid_unit(_cell_text(x)) for x in cells) or bool(vendor_solid_unit(profile.get('default_unit')))
+    profile['_solid'] = bool(solid)
+    if solid:
+        problems.append('The export gives concentrations in the solid sample (the instrument was calibrated with solid '
+                        'reference materials). They are used in mg/kg as they are: no mass or volume is applied.')
+    solutions = (_vendor_solutions_wide if profile['layout'] == 'wide' else _vendor_solutions_long)(
+        rows, profile, decimal, problems)
+    if not solutions:
+        raise ValueError(f'{Path(path).name}: no measurement rows were found below the headers.')
+    if profile.get('join_name_replicates', True):
+        solutions = _join_name_replicates(solutions, problems)
+    sequences = [s['sequence'] for s in solutions.values()]
+    if len(set(sequences)) != len(sequences):
+        for i, s in enumerate(solutions.values(), 1):          # repeated run numbers: the order in the file is used
+            s['sequence'] = s['position'] = i
+        problems.append('The run numbers in the export repeat, so the order of the rows is used as the run order.')
+    readings, standards, by_name = [], {}, {}
+    calibration = [s for s in solutions.values() if s.get('instrument_calibration')]
+    for s in calibration:
+        # The instrument's own calibration solutions (as with PerkinElmer, they are not imported): the export gives
+        # their nominal concentrations, which serve a solution measured again under the same name.
+        by_name.setdefault(importers.normalized_name(s['label']), {ch.split()[0]: line['nominal'] for ch, line in s['lines'].items()
+                                                         if line.get('nominal') and line['nominal'] > 0})
+    if calibration:
+        problems.append(f'{len(calibration)} calibration solutions of the instrument are not imported (their concentrations '
+                        'in the export are the nominal values, not measurements). A solution measured again under the '
+                        'same name as a sample is used as a standard with these concentrations.')
+    _to_measured_solution(solutions, problems)
+    for s in solutions.values():
+        if s.get('instrument_calibration'):
+            continue
+        nominal = {}
+        for channel, line in sorted(s['lines'].items()):
+            reps = line.get('reps') or []
+            mean_ = line.get('mean', line.get('calibration'))
+            if mean_ is None and reps:
+                mean_ = mean(reps)
+            sd = line.get('sd')
+            if sd is None and len(reps) > 1:
+                sd = stdev(reps)
+            rsd = line.get('rsd')
+            if rsd is None and sd is not None and mean_:
+                rsd = 100 * sd / abs(mean_)
+            error = line.get('error', '')
+            if mean_ is None and not reps and not error:
+                if line.get('nominal'):
+                    nominal[channel.split()[0]] = line['nominal']
+                continue
+            if error:                                    # nothing measured is used from a line with an error
+                reps, mean_, sd, rsd = [], None, None, None
+            readings.append(core.Reading(sequence=s['sequence'], position=s['position'], sample_id=s['label'], channel=channel,
+                                    replicates=list(reps), instrument_mean=mean_, instrument_sd=sd, instrument_rsd=rsd,
+                                    instrument_error=error, exported_replicate_count=len(reps),
+                                    calibration_mean=line.get('calibration'),
+                                    source=os.path.basename(str(path)),
+                                    import_notes=[line['note']] if line.get('note') else []))
+            if line.get('nominal') and line['nominal'] > 0:
+                element = channel.split()[0]
+                nominal[element] = line['nominal']
+        if nominal:
+            standards[s['sequence']] = nominal
+            by_name.setdefault(importers.normalized_name(s['label']), nominal)
+    for s in solutions.values():                        # repeats of a standard carry its concentrations by name
+        if s.get('instrument_calibration'):
+            continue
+        if s['sequence'] not in standards and by_name.get(importers.normalized_name(s['label'])):
+            standards[s['sequence']] = dict(by_name[importers.normalized_name(s['label'])])
+    if not readings:
+        raise ValueError(f'{Path(path).name}: no concentration was found in the export.')
+    means_only = not any(r.replicates for r in readings)
+    warnings = list(problems)
+    if means_only:
+        warnings.append('The export gives means and standard deviations, not the single replicates, so the replicate '
+                        'rules (such as Dixon\'s Q test) cannot be applied; the instrument\'s mean is used.')
+    got = importers.Imported(sorted(readings, key=lambda r: (r.sequence, r.channel)), warnings,
+                   profile.get('name') or 'Export of another instrument')
+    got.solid_calibrated = bool(profile.get('_solid'))
+    return got, standards
+
+
+def _to_measured_solution(solutions, problems):
+    """Exports with two concentrations (Agilent ICP Expert: Unadjusted Data in the measured solution, and Concentration
+    with the weight, volume and dilution set in the instrument applied). Where the instrument applied a factor, the
+    concentration in the measured solution is used and the replicates (exported after the factor) are divided by it,
+    so that every value is on the basis of the blanks and the standards. The factor is the instrument's own,
+    Concentration / Unadjusted Data, and it must be the same for every line of the solution within the rounding of
+    the exported numbers; otherwise nothing is changed and the results of the solution are not calculated."""
+    scaled, mixed = {}, []
+    for s in solutions.values():
+        if s.get('instrument_calibration'):
+            continue
+        lines = [l for l in s['lines'].values() if l.get('mean') is not None and l.get('calibration') is not None
+                 and not l.get('error')]
+
+        def rounding(l, k=1.0):
+            return l.get('mean_step', 0) / 2 + abs(k) * l.get('calibration_step', 0) / 2 + 1e-9 * abs(l['mean'])
+        if all(abs(l['mean'] - l['calibration']) <= rounding(l) for l in lines):
+            continue
+        name = f"{s['label']} (measurement {s['sequence']})"
+        # each line allows the factors that fit its two rounded numbers; one factor must fit every line
+        low, high = 0.0, math.inf
+        for l in lines:
+            m, dm = l['mean'], l.get('mean_step', 0) / 2 + 1e-9 * abs(l['mean'])
+            c, dc = l['calibration'], l.get('calibration_step', 0) / 2 + 1e-9 * abs(l['calibration'])
+            if c - dc <= 0 <= c + dc:
+                continue                                  # a value near zero does not show the factor
+            corners = [(m + a) / (c + b) for a in (-dm, dm) for b in (-dc, dc)]
+            low, high = max(low, min(corners)), min(high, max(corners))
+        if not (0 < low <= high < math.inf):
+            mixed.append(name)
+            continue
+        k = float(f'{(low + high) / 2:.3g}')
+        if not low <= k <= high:
+            k = (low + high) / 2
+        for l in lines:
+            l['reps'] = [x / k for x in l.get('reps') or []]
+            if l.get('sd') is not None:
+                l['sd'] = l['sd'] / k
+            l['mean'] = l['calibration']
+            l['note'] = (f'The instrument multiplied this measurement by {k:.4g} (the weight, volume and dilution set in '
+                         'the instrument). Plasmatti uses the concentration in the measured solution and the replicates '
+                         f'divided by {k:.4g}; the exported replicates are rounded, so their spread is approximate. Enter '
+                         'the dilution of this sample in step 3.')
+        scaled[name] = k
+    if scaled:
+        problems.append('The instrument applied a weight, volume or dilution factor to these measurements: '
+                        + ', '.join(f'{name} \u00d7 {k:.4g}' for name, k in scaled.items())
+                        + '. Plasmatti uses their concentrations in the measured solution (Unadjusted Data), like those of '
+                        'the blanks and standards. Enter their dilutions in step 3.')
+    if mixed:
+        problems.append('The instrument applied different factors to the lines of these measurements, so they are not '
+                        'calculated: ' + ', '.join(mixed) + '.')
+
+
+class VendorLayoutUnknown(ValueError):
+    """The export's layout is not recognised: the user describes it once in the column dialog."""
+    def __init__(self, path, rows):
+        super().__init__(f'{Path(path).name}: the layout of this export is not recognised. Describe its columns once, and '
+                         'Plasmatti will remember them for the next file from the same instrument.')
+        self.path, self.rows = str(path), rows
+
+
+def _vendor_import(path, profile, details):
+    """Reads another instrument's export with the given profile, or a recognised layout, or a saved profile that
+    fits. The standards' nominal concentrations and the profile used go to details (then to the project)."""
+    if profile is None:
+        rows = read_vendor_table(path)
+        if detect_vendor_profile(rows) is None:
+            profile = next((p for p in load_vendor_profiles() if vendor_profile_fits(p, rows)), None)
+    got, standards = parse_vendor_table(path, profile)
+    got.vendor = True
+    if details is not None:
+        details['export_standards'] = {str(k): v for k, v in standards.items()}
+        details['export_profile'] = got.source_format
+        details['solid_calibrated'] = got.solid_calibrated
+    return got
+
+
+def vendor_profiles_file():
+    """Where the profiles described by the user are kept (one file for all profiles)."""
+    base = os.environ.get('APPDATA') or os.environ.get('XDG_CONFIG_HOME') or str(Path.home() / '.config')
+    return Path(base) / 'Plasmatti' / 'export_profiles.json'
+
+
+def load_vendor_profiles():
+    """The saved column layouts of other instruments' exports (empty when there are none or the file is damaged)."""
+    try:
+        data = json.loads(vendor_profiles_file().read_text(encoding='utf-8'))
+        return [p for p in data.get('profiles', []) if isinstance(p, dict) and p.get('layout') in ('wide', 'long')]
+    except (OSError, ValueError):
+        return []
+
+
+def save_vendor_profile(profile):
+    """Adds or replaces (by name) one profile and returns the file it was written to."""
+    profiles = [p for p in load_vendor_profiles() if p.get('name') != profile.get('name')] + [dict(profile)]
+    path = vendor_profiles_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({'version': VENDOR_PROFILE_VERSION, 'profiles': profiles}, indent=2), encoding='utf-8')
+    return path
+
+
+def vendor_profile_fits(profile, rows):
+    """True when a saved profile describes this table: its header row holds the same column names."""
+    try:
+        if profile['layout'] == 'long':
+            header = [_vendor_header_key(c) for c in rows[profile['header_row']]]
+            return all(c < len(header) and _vendor_header_key(profile.get('header_names', {}).get(f, '')) == header[c]
+                       for f, c in profile['columns'].items() if c is not None)
+        return sum(vendor_channel(c) is not None for c in rows[profile['line_row']]) >= 1 and (
+            profile.get('quantity_row') is None or any(_cell_text(c) in (profile.get('quantities') or {}).values()
+                                                       for c in rows[profile['quantity_row']]))
+    except (IndexError, KeyError, TypeError):
+        return False
+
+
+# Modules that use this one too: imported at the end, so that importing either first works.
+from . import importers
+from . import identification  # noqa: E402

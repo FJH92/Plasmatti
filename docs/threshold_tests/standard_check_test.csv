@@ -1,0 +1,7 @@
+standards_off_by,samples,difference_median_percent,difference_90th_percent,differences_over_20_percent_share
+0-5 %,2610,2.3,11.3,5.1
+5-10 %,2048,3.3,13.6,6.2
+10-15 %,158,17.7,35.7,29.7
+15-20 %,43,6.4,819.9,16.3
+20-30 %,34,18.4,39.3,47.1
+over 30 %,3,58.8,69.6,100.0

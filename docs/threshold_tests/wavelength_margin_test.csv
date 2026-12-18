@@ -1,0 +1,9 @@
+margin_percent,element_runs,second_choice_used,choices_different_from_10_percent,line_pairs_changing_between_runs,line_pairs_in_2_or_more_runs
+0,274,141,45,41,74
+5,274,116,20,42,74
+10,274,96,0,40,74
+15,274,85,11,39,74
+20,274,71,25,34,74
+30,274,59,37,30,74
+50,274,38,58,21,74
+100,274,24,72,12,74
