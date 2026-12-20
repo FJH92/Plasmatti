@@ -249,7 +249,7 @@ SELECTION_STYLE = (
     '{ background: #E8F1FB; color: #0F172A; }'
     'QPushButton:checked { background: #DCEBFA; color: #0F172A; }')
 
-MEASUREMENT_TYPES = ('.csv', '.txt', '.pdf', '.xls', '.xlsx', '.xlsm')
+MEASUREMENT_TYPES = ('.csv', '.txt', '.pdf', '.xls', '.xlsx', '.xlsm', '.xml')
 
 ABOUT = (f'{core.APP_NAME} {core.APP_VERSION}\nAutomatic processing of ICP-OES data.\n\n'
          'Plasmatti identifies samples, blanks and standards, chooses the wavelength, applies the blank and '
@@ -450,8 +450,8 @@ class ImportPage(Page):
         self.db_btn = QPushButton('Open instrument database (.mdb)')
         self.db_btn.setToolTip('The instrument\'s own results file (results.mdb). You choose the day; nothing in the file is changed.')
         self.rep_btn = QPushButton('Other formats')
-        self.rep_btn.setToolTip('An exported file of one session: the PerkinElmer replicate CSV or PDF report, or the CSV, TXT or '
-                                'Excel export of another instrument\'s software')
+        self.rep_btn.setToolTip('An exported file of one session: the PerkinElmer replicate CSV or PDF report, or the CSV, TXT, Excel or '
+                                'Excel XML export of another instrument\'s software')
         self.rem_btn = QPushButton('Remove selected')
         row.addWidget(self.db_btn)
         row.addWidget(self.rep_btn)
@@ -682,14 +682,14 @@ class ImportPage(Page):
 
     def pick_replicates(self):
         paths, _ = QFileDialog.getOpenFileNames(self, 'Choose an exported measurement file', '',
-                                                'Measurement files (*.csv *.txt *.pdf *.xls *.xlsx *.xlsm)')
+                                                'Measurement files (*.csv *.txt *.pdf *.xls *.xlsx *.xlsm *.xml)')
         if not paths:
             return
         if len(paths) == 1 and winlab_db.is_instrument_database(paths[0]):
             self.open_database(paths[0])
             return
         if any(Path(p).suffix.lower() not in MEASUREMENT_TYPES for p in paths):
-            widgets.ui.warn(self, 'Measurement file', 'This file type is not supported. Use a CSV, TXT or Excel export, or a PerkinElmer PDF report.')
+            widgets.ui.warn(self, 'Measurement file', 'This file type is not supported. Use a CSV, TXT, Excel or Excel XML export, or a PerkinElmer PDF report.')
             return
         if len({Path(p).suffix.lower() for p in paths}) != len(paths):
             widgets.ui.warn(self, 'Measurement file', 'Choose at most one file of each type.')
@@ -2891,6 +2891,10 @@ class ResultsPage(Page):
         rl.addWidget(self.details, 1)
         self.regime_btn = QPushButton('Change low/high standard')
         rl.addWidget(self.regime_btn)
+        self.replicate_btn = QPushButton('Exclude replicates by hand')
+        self.replicate_btn.setToolTip("Exclude replicates of this result, with a reason. This replaces Dixon's test "
+                                      'for this result and is saved with the project.')
+        rl.addWidget(self.replicate_btn)
         split.addWidget(right)
         split.setSizes([1000, 460])
         v.addWidget(split, 1)
@@ -2923,6 +2927,7 @@ class ResultsPage(Page):
         self.table.itemSelectionChanged.connect(self.show_details)
         self.grid.itemSelectionChanged.connect(self.show_details)
         self.regime_btn.clicked.connect(self.decide_regime)
+        self.replicate_btn.clicked.connect(self.exclude_replicates)
         self.save_btn.clicked.connect(self.save_session)
         self.plots_btn.clicked.connect(self.open_plots)
         self.act_compare.triggered.connect(self.compare)
@@ -3254,10 +3259,27 @@ class ResultsPage(Page):
         if r is None:
             self.details.setHtml('<p style="color:#64748B">Click a result to see how it was calculated.</p>')
             self.regime_btn.setVisible(False)
+            self.replicate_btn.setVisible(False)
             return
         self.details.setHtml(result_explanation(r, self.project.settings.rsd_limit))
         self.regime_btn.setVisible(any('BOUNDARY_REVIEW' in n or 'regime override' in n for n in r.notes))
         self.regime_btn.setEnabled(self.regime_btn.isVisible())
+        self.replicate_btn.setVisible(self._can_exclude(r))
+
+    def _can_exclude(self, r):
+        a = self.project.assignments.get(r.sequence)
+        reading = core._reading_lookup(self.project.readings).get((r.sequence, r.channel)) if r.channel else None
+        return (a is not None and a.role == 'Sample' and reading is not None
+                and len(reading.replicates) > core.MIN_KEPT_REPLICATES)
+
+    def exclude_replicates(self):
+        r = self.selected_result()
+        if r is None or not self._can_exclude(r):
+            return
+        dialog = widgets.ReplicateExclusionDialog(self.project, r.sequence, r.channel,
+                                                  title=f'{r.report_name}, {r.element}', parent=self)
+        if dialog.exec() == QDialog.Accepted:
+            self._adopt(dialog.project)
 
     def open_plots(self):
         h = self.host

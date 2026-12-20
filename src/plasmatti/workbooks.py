@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+import zipfile
 
 from . import core
 from . import methods
@@ -66,6 +67,28 @@ def unique_output_folder(parent, run_name):
         except FileExistsError:
             continue
     raise RuntimeError('Unable to create an unused output folder.')
+
+
+def save_workbook(wb, path):
+    """Save an openpyxl workbook with Plasmatti named as its author and as the program that wrote it."""
+    wb.properties.creator = core.APP_NAME
+    wb.properties.lastModifiedBy = core.APP_NAME
+    wb.save(path)
+    _name_application(path)
+
+
+def _name_application(path):
+    """Replace the program name that openpyxl writes in docProps/app.xml by Plasmatti's name."""
+    path = Path(path)
+    app = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+           '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">'
+           f'<Application>{core.APP_NAME}</Application></Properties>')
+    tmp = path.with_name(path.name + '.part')
+    with zipfile.ZipFile(path) as zin, zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            data = app.encode('utf-8') if info.filename == 'docProps/app.xml' else zin.read(info.filename)
+            zout.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
+    os.replace(tmp, path)
 
 
 def _literal_strings(wb):
@@ -588,7 +611,7 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
         # the researcher's report is one sheet (the laboratory's wish, 3 December 2026); the notes are in the
         # review file and the detailed files
         _literal_strings(wb)
-        wb.save(path)
+        save_workbook(wb, path)
         return
     # Notes sheet
     notes = wb.create_sheet('Notes')
@@ -656,7 +679,7 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
     notes.column_dimensions['A'].width = 34
     notes.column_dimensions['B'].width = 110
     _literal_strings(wb)
-    wb.save(path)
+    save_workbook(wb, path)
 
 
 def source_check_text(project):
@@ -836,7 +859,7 @@ def write_detailed_workbook(project, analysis, path, prep_status=None, ident_sum
                 if core.result_category(status.split(' + ')) in ('attention', 'blocked'):
                     sheet.cell(row_idx, status_col).font = Font(bold=True, color='9A3412')
     _literal_strings(wb)
-    wb.save(path)
+    save_workbook(wb, path)
 
 
 def write_results_csv(analysis, path):

@@ -90,6 +90,7 @@ This page describes the file of Plasmatti 1.0.0 (schema `plasmati-project-2`). T
 | `standard_multipliers` | object | Per element, a factor for a standard whose elements are not all at `standard_level` (the element's concentration is `standard_level` × factor). Empty when all are at the same level. |
 | `scope_source` | text | Where the elements of a standard came from (for example the sample name, the instrument export, or the analyst). |
 | `standard_overrides` | object | Per element, the analyst's choice of the `low` or `high` standard for this sample, used only with the one-standard correction. |
+| `replicate_exclusions` | object | Per wavelength, the replicates that the analyst excluded by hand for this sample: `replicates` (numbers from 1) and `reason`. At least three replicates remain; for that result Dixon's Q test is not used. Each change is also written to `decision_log` (`replicate_exclusion`). |
 | `preparation_source` | text | Where the preparation values came from (for example a preparation table, the sample names, or the analyst). Empty means not yet confirmed. |
 
 ## `ChannelSetting`: one wavelength (`channels`)
@@ -125,7 +126,7 @@ This page describes the file of Plasmatti 1.0.0 (schema `plasmati-project-2`). T
 | `sample_type_source` | text | Where the sample type came from (for example the run folder name or the analyst). Empty means not yet confirmed. |
 | `reporting_basis` | text | Solids: `as_weighed` (default) or `dry` (uses the moisture of each sample). |
 | `correction_model` | text | `two_point`: calibration line through the blank, the low and the high standard (default). `single_standard`: one standard, chosen by the size of the reading. `candidates`: one standard, the analyst asked when unclear (older projects only). |
-| `replicate_rule` | text | `dixon`: Dixon's Q test at 95 %, one outlying replicate, only for results above the limit. |
+| `replicate_rule` | text | `dixon`: Dixon's Q test at 95 %, one outlying replicate, only for results at or above the limit. |
 | `channel_score` | text | How wavelengths are scored on the standards: `percent` (average error in %, default) or `mg_l` (average error in mg/L). |
 | `report_unit` | text | Unit of the reported results, for example `mg/L`, `µg/L`, `mg/kg`, `mg/100 g`, `% (w/w)`. Empty means mg/L for liquids and mg/kg for solids. |
 | `method_source` | text | `master`: preference order and limits from the built-in limit table (default). `method_table`: from the run's own method table. |

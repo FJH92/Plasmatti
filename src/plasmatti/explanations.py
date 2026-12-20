@@ -15,11 +15,64 @@ from . import spectra
 
 # --------------------------------------------------------------------------
 # Calculations explained: every result written out as equations. The plain text is the
-# independent recalculation (used by the tests and as the worked examples); the export
+# second calculation (used by the tests and as the worked examples); the export
 # writes it as a Word report (write_calculation_docx, below).
 # --------------------------------------------------------------------------
 
 CALC_TEXT_NAME = 'Calculations explained.txt'
+
+
+# --------------------------------------------------------------------------
+# The arithmetic of the check is written here a second time, separately from the engine (core.py): the Dixon
+# test with its own table of critical values, the RSD, the interpolation by position and the test whether the
+# replicates lie on both sides of the low standard. Only the choice of readings (which blanks, standards and
+# drift readings bracket a sample) is taken from the engine; the arithmetic on them is done here.
+# --------------------------------------------------------------------------
+
+# Dixon's Q, 95 %, two-sided: Rorabacher, Anal. Chem. 63 (1991) 139-146, Table II.
+_Q95 = {3: 0.970, 4: 0.829, 5: 0.710, 6: 0.625, 7: 0.568, 8: 0.526, 9: 0.493, 10: 0.466}
+
+
+def _q_test(values):
+    """Dixon's Q for the more extreme end of the sorted values (the larger end when both ends are equal).
+    Returns (index of the outlier or None, Q, Q_crit, 'largest' / 'smallest' / '')."""
+    n = len(values)
+    if n not in _Q95:
+        return None, None, None, ''
+    ranked = sorted(enumerate(values), key=lambda iv: (iv[1], iv[0]))
+    lowest, second = ranked[0][1], ranked[1][1]
+    highest, next_ = ranked[-1][1], ranked[-2][1]
+    width = highest - lowest
+    if width <= 0:
+        return None, 0.0, _Q95[n], ''
+    gap_high, gap_low = (highest - next_) / width, (second - lowest) / width
+    if gap_high >= gap_low:
+        q, i, side = gap_high, ranked[-1][0], 'largest'
+    else:
+        q, i, side = gap_low, ranked[0][0], 'smallest'
+    return (i if q > _Q95[n] else None), q, _Q95[n], side
+
+
+def _rsd(values):
+    """100 x sample SD / |mean| (infinite with fewer than two values or a zero mean and a nonzero SD)."""
+    if len(values) < 2:
+        return math.inf
+    m, s = mean(values), stdev(values)
+    if abs(m) < 1e-14:
+        return 0.0 if abs(s) < 1e-14 else math.inf
+    return 100.0 * s / abs(m)
+
+
+def _between(x, x0, y0, x1, y1):
+    """The value at position x on the straight line through (x0, y0) and (x1, y1); y0 when x0 == x1."""
+    if x1 == x0:
+        return y0
+    return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+
+
+def _both_sides(signals, s_low):
+    """True when some signals are below and some above the low standard's reading."""
+    return len(signals) >= 2 and min(signals) < s_low < max(signals)
 
 
 def _n(x, digits=6):
@@ -326,15 +379,23 @@ def _explain_result(w, check, flag, project, analysis, ctx, r, cfg, solid, dry, 
     rec['values'] = values
     if values:
         w(f'  Replicates (mg/L): {", ".join(_n(v) for v in values)}')
-        initial = reading.instrument_rsd if summary and reading.instrument_rsd is not None else core.percent_rsd(values)
+        initial = reading.instrument_rsd if summary and reading.instrument_rsd is not None else _rsd(values)
         w(f'  RSD = {_n(initial, 4)} %' + (' (instrument value)' if summary and reading.instrument_rsd is not None else ''))
-        if not st.auto_filter:
+        by_hand = ((a.replicate_exclusions or {}).get(r.channel) or {})
+        by_hand_ids = sorted({int(i) for i in by_hand.get('replicates', [])})
+        if by_hand_ids:
+            removed_idx = [i - 1 for i in by_hand_ids]
+            why = by_hand.get('reason', '')
+            w(f'    Excluded by the analyst: replicate {", ".join(map(str, by_hand_ids))}'
+              + (f' ({why})' if why else '') + "; Dixon's test is not used for this result.")
+            rec['test'] = 'excluded by the analyst'
+        elif not st.auto_filter:
             w('    Replicate removal is switched off: all replicates kept.')
         elif len(values) < 4:
             w(f'    Dixon test not used with {len(values)} replicates: at least 3 are always kept; all kept.')
             rec['test'] = 'none (3 replicates)'
         else:
-            idx, q, crit, side = core.dixon_test(values)
+            idx, q, crit, side = _q_test(values)
             if q is None:
                 w(f'    Dixon test not possible with {len(values)} replicates; all kept.')
             else:
@@ -367,7 +428,7 @@ def _explain_result(w, check, flag, project, analysis, ctx, r, cfg, solid, dry, 
             kv = [values[i - 1] for i in kept_ids]
             xbar, s = mean(kv), (stdev(kv) if len(kv) > 1 else reading.raw_sd)
             w(f'  x̄ = ({" + ".join(_n(v) for v in kv)})/{len(kv)} = {_n(xbar)} mg/L;  s = {_n(s)} mg/L;  '
-              f'RSD = {_n(core.percent_rsd(kv), 4)} %')
+              f'RSD = {_n(_rsd(kv), 4)} %')
         else:
             xbar, s = reading.raw_mean, reading.raw_sd
             if summary and reading.instrument_mean is not None:
@@ -400,7 +461,7 @@ def _explain_result(w, check, flag, project, analysis, ctx, r, cfg, solid, dry, 
             w('')
             return
         w(f'  No standard of {r.element} in this run: corrected with the drift solution ({text}).')
-        B = B0 if b0 == b1 else core.interpolate(r.sequence, b0, B0, b1, B1)
+        B = B0 if b0 == b1 else _between(r.sequence, b0, B0, b1, B1)
         if b0 == b1:
             w(f'  Blank (measurement {b0}) × its own drift factor {_n(f0)}: B = {_n(B)} mg/L')
         else:
@@ -421,7 +482,7 @@ def _explain_result(w, check, flag, project, analysis, ctx, r, cfg, solid, dry, 
             w(f'  Not calculated: {exc}')
             w('')
             return
-        B = B0 if b0 == b1 else core.interpolate(r.sequence, b0, B0, b1, B1)
+        B = B0 if b0 == b1 else _between(r.sequence, b0, B0, b1, B1)
         y = xbar - B
         rec['B'], rec['y'] = B, y
         if b0 == b1:
@@ -437,7 +498,7 @@ def _explain_result(w, check, flag, project, analysis, ctx, r, cfg, solid, dry, 
         S = {}
         for lvl in sorted({low, high}):
             (p, sp), (q, sq) = stds[lvl]
-            S[lvl] = core.interpolate(r.sequence, p, sp, q, sq)
+            S[lvl] = _between(r.sequence, p, sp, q, sq)
             if p == q:
                 w(f'  S_{_n(lvl)}({r.sequence}) = {_n(sp)} (standards on one side of this sample only: measurement {p}; '
                   'not interpolated)')
@@ -474,7 +535,7 @@ def _explain_result(w, check, flag, project, analysis, ctx, r, cfg, solid, dry, 
             check(f'{r.element} {r.report_name} slope', local, r.cal_slope)
             kv = [values[i] for i in range(len(values)) if i not in removed_idx]
             ys = [v - B for v in kv]
-            if core.straddles_low_standard(ys, S[low]):
+            if _both_sides(ys, S[low]):
                 def conc(v):
                     return v * low / S[low] if v <= S[low] else low + (v - S[low]) / slope
                 cs = [conc(v) for v in ys]

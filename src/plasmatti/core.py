@@ -203,6 +203,8 @@ class Assignment:
     scope_source: str = ''
     # Explicit per-element branch choice, only when a reviewer has resolved it.
     standard_overrides: Dict[str, str] = field(default_factory=dict)
+    # Replicates excluded by the analyst, per wavelength: {'replicates': [numbers from 1], 'reason': text}.
+    replicate_exclusions: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     # '' = preparation values are defaults that nobody has confirmed.
     preparation_source: str = ''
 
@@ -255,7 +257,7 @@ class RunSettings:
     # 'single_standard': the laboratory's earlier rule: one standard, the low one if the raw mean is at
     #                    most the switch point (high level x high_standard_boundary_fraction), else the high one.
     correction_model: str = 'two_point'
-    # 'dixon': Dixon's Q test at 95 %, one suspect value, only for results above the limit (the only rule).
+    # 'dixon': Dixon's Q test at 95 %, one suspect value, only for results at or above the limit (the only rule).
     replicate_rule: str = 'dixon'
     # 'percent': wavelength score = mean |S - L| / L x 100 (default); 'mg_l': mean |S - L| in mg/L (earlier).
     channel_score: str = 'percent'
@@ -453,10 +455,49 @@ def lines_for_run(readings: Sequence[Reading]) -> Dict[str, ChannelSetting]:
     return {channel: ChannelSetting(channel) for channel in sorted({r.channel for r in readings})}
 
 
+MIN_KEPT_REPLICATES = 3
+
+
+def excluded_replicates(assignment, channel) -> List[int]:
+    """The replicate numbers (from 1) that the analyst excluded for this measurement and wavelength."""
+    entry = (getattr(assignment, 'replicate_exclusions', None) or {}).get(channel) or {}
+    return sorted({int(i) for i in entry.get('replicates', [])})
+
+
+def exclude_replicates(project, sequence, channel, replicates, reason, time=None):
+    """Exclude replicates of one sample measurement at one wavelength by hand (numbers from 1), with a reason.
+    An empty list keeps all replicates again. The decision is written to the decision log. At least three
+    replicates must remain, and a reason is required."""
+    assn = project.assignments[sequence]
+    if assn.role != 'Sample':
+        raise ValueError('Replicates can be excluded by hand only for samples.')
+    reading = _reading_lookup(project.readings).get((sequence, channel))
+    if reading is None or not reading.replicates:
+        raise ValueError('This measurement has no exported replicates at this wavelength.')
+    numbers = sorted({int(i) for i in replicates})
+    n = len(reading.replicates)
+    if any(i < 1 or i > n for i in numbers):
+        raise ValueError(f'Replicate numbers must be between 1 and {n}.')
+    if n - len(numbers) < MIN_KEPT_REPLICATES:
+        raise ValueError(f'At least {MIN_KEPT_REPLICATES} replicates must remain.')
+    reason = (reason or '').strip()
+    if numbers and not reason:
+        raise ValueError('Give a reason for excluding a replicate.')
+    if numbers:
+        assn.replicate_exclusions[channel] = {'replicates': numbers, 'reason': reason}
+    else:
+        assn.replicate_exclusions.pop(channel, None)
+    project.decision_log.append({'action': 'replicate_exclusion', 'time': time or utc_now(), 'sequence': sequence,
+                                 'channel': channel, 'replicates': numbers,
+                                 'reason': reason if numbers else 'All replicates kept again'})
+
+
 def filter_replicates(reading: Reading, rsd_limit: Optional[float] = None, enabled: bool = True,
-                      use_instrument_statistics: bool = True, rule: str = 'dixon'
+                      use_instrument_statistics: bool = True, rule: str = 'dixon', excluded: Sequence[int] = ()
                       ) -> Tuple[List[float], List[int], List[int], float, float]:
     """Dixon's Q test (95 %) on the most extreme replicate, with 4 or more replicates; at least 3 are always kept.
+    Replicates that the analyst excluded (numbers from 1 in `excluded`) are removed instead, and then no Dixon test
+    is made: the analyst's decision replaces the test for this result.
     rsd_limit and rule are not used (the laboratory's RSD rule is not part of this version).
     The original export remains intact.
     """
@@ -480,7 +521,15 @@ def filter_replicates(reading: Reading, rsd_limit: Optional[float] = None, enabl
         initial = percent_rsd(values)
     keep = list(range(len(values)))
     current = initial
-    if enabled and len(values) >= 4:
+    excluded = sorted({int(i) for i in excluded})
+    if excluded:
+        if any(i < 1 or i > len(values) for i in excluded):
+            raise ValueError('An excluded replicate number is outside the exported replicates.')
+        if len(values) - len(excluded) < MIN_KEPT_REPLICATES:
+            raise ValueError(f'At least {MIN_KEPT_REPLICATES} replicates must remain after the exclusion by hand.')
+        keep = [i for i in keep if i + 1 not in excluded]
+        current = percent_rsd([values[i] for i in keep])
+    elif enabled and len(values) >= 4:
         # At least 3 replicates are always kept: with 3, no Dixon removal.
         idx, _, _, _ = dixon_test(values)
         if idx is not None:
@@ -845,7 +894,7 @@ SOLID_UNITS = {'mg/kg': 1.0, 'mg/100 g': 0.1, 'g/kg': 0.001, '% (w/w)': 0.0001, 
 LIQUID_UNITS = {'mg/L': 1.0, 'µg/L': 1000.0, 'g/L': 0.001}
 CORRECTION_MODELS = {'two_point': 'Calibration line through the blank, the low and the high standard',
                      'single_standard': 'One standard, chosen by the size of the reading'}
-REPLICATE_RULES = {'dixon': "Dixon's Q test (95 %), only above the limit"}
+REPLICATE_RULES = {'dixon': "Dixon's Q test (95 %), only at or above the limit"}
 CHANNEL_SCORES = {'percent': 'Average error of the standards in %', 'mg_l': 'Average error of the standards in mg/L'}
 METHOD_SOURCES = {'master': 'Built-in limit table, for every run', 'method_table': "The run's own method table"}
 MASTER_NAME = 'Built-in limit table'
@@ -1214,9 +1263,12 @@ def _correct_sample(reading: Reading, project: Project, book: Dict[Tuple[int, st
                     context: Optional[CorrectionContext] = None, allow_removal: bool = True):
     assn = project.assignments[reading.sequence]
     summary_basis = project.settings.statistics_basis == 'instrument_when_unfiltered'
+    manual = excluded_replicates(assn, reading.channel)
+    if manual and not reading.replicates:
+        raise ValueError('Replicates were excluded by hand, but this measurement has no exported replicates.')
     kept, ids, removed, initial, final = filter_replicates(reading, project.settings.rsd_limit,
                                                            project.settings.auto_filter and allow_removal, summary_basis,
-                                                           rule=project.settings.replicate_rule)
+                                                           rule=project.settings.replicate_rule, excluded=manual)
     notes = list(reading.import_notes)
     if split_channel(reading.channel)[2] == 'unknown':
         element_, wavelength_, _ = split_channel(reading.channel)
@@ -1236,7 +1288,11 @@ def _correct_sample(reading: Reading, project: Project, book: Dict[Tuple[int, st
                          'Check the sample settings in the instrument method and export the run again.')
     if not reading.replicates:
         notes.append('Summary-only: replicate rejection unavailable; no replicate values were reconstructed.')
-    if removed:
+    if manual:
+        reason = (assn.replicate_exclusions.get(reading.channel) or {}).get('reason', '')
+        notes.append('Excluded by the analyst: replicate ' + ', '.join(map(str, removed)) + (f' ({reason})' if reason else '')
+                     + "; Dixon's Q test is not used for this result.")
+    elif removed:
         notes.append("Dixon's Q test (95 %) removed replicate " + ', '.join(map(str, removed)) + '.')
     raw = reading.raw_mean if summary_basis and not removed else mean(kept)
     sd = reading.raw_sd if summary_basis and not removed else (stdev(kept) if len(kept) > 1 else reading.raw_sd)
@@ -1513,10 +1569,10 @@ def analyze(project: Project) -> Analysis:
             if limit is not None and not (solid and project.settings.limit_policy == 'sample_specific'):
                 if project.settings.dilution_limit_policy == 'scale_with_dilution':
                     limit *= assn.dilution
-            # Dixon's Q test is used only for results above the limit: decided on the result
+            # Dixon's Q test is used only for results at or above the limit: decided on the result
             # WITHOUT removal (near zero a high scatter is normal and removal would mean nothing).
             # Without a limit it cannot be shown that the result is above it, so nothing is removed (V10).
-            if project.settings.replicate_rule == 'dixon' and d['removed']:
+            if project.settings.replicate_rule == 'dixon' and d['removed'] and not excluded_replicates(assn, ch):
                 d0 = _correct_sample(r, project, book, first, last, ctx, allow_removal=False)
                 if limit is None:
                     d = d0

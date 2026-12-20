@@ -327,7 +327,7 @@ def apply_name_edits(readings, names):
 
 
 def find_session(path, text):
-    """The database key of the day named by text: its name as the instrument shows it ("02122026 - Luis"),
+    """The database key of the day named by text: its name as the instrument shows it ("02122026 - Name"),
     its date (02.12.2026 or 2026-12-02) or its number in the database."""
     days = instrument_sessions(path)
     text = str(text).strip()

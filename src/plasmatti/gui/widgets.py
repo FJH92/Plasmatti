@@ -47,6 +47,7 @@ from .. import importers
 from .. import preparation
 from .. import dissolution_files
 from .. import identification
+from .. import workbooks
 
 
 # Plasmatti shared Qt widgets and dialogs.
@@ -435,7 +436,7 @@ def write_autosampler_file(path, rows, note=''):
         ws.append([note])
     ws.append([f'How to cite Plasmatti: {core.APP_CITATION_TEXT}'])
     ws.column_dimensions['C'].width = 40
-    wb.save(path)
+    workbooks.save_workbook(wb, path)
     back, _ = importers.parse_autosampler(path)
     if back != by_pos:
         raise ValueError('The saved file could not be read back with the same names.')
@@ -1314,7 +1315,7 @@ class RulesPanel(QWidget):
         cards = [
             ('correction_model', 'How is the standard correction made?', corr),
             ('replicates', 'What happens to outlying replicates?', [
-                ('dixon', "Dixon's Q test (95 %), only for results above the limit",
+                ('dixon', "Dixon's Q test (95 %), only for results at or above the limit",
                  'Default. The most extreme replicate is tested: its distance to the nearest replicate divided by the '
                  'spread of all replicates. If this is larger than the 95 % table value, that replicate is removed. '
                  'One test per result.'),
@@ -1800,6 +1801,66 @@ class GroupStandardDialog(QDialog):
             self.accept()
         except (ValueError, TypeError) as exc:
             ui.warn(self, 'Check the composition', exc)
+
+
+class ReplicateExclusionDialog(QDialog):
+    """Exclude replicates of one sample result by hand, with a reason. The choice replaces Dixon's test for that
+    result and is saved with the project and in its decision log."""
+
+    def __init__(self, project, sequence, channel, title='', parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('Exclude replicates by hand')
+        self.setMinimumWidth(520)
+        self.project = copy.deepcopy(project)
+        self.sequence, self.channel = sequence, channel
+        reading = core._reading_lookup(self.project.readings).get((sequence, channel))
+        values = list(reading.replicates) if reading is not None else []
+        current = core.excluded_replicates(self.project.assignments[sequence], channel)
+        v = QVBoxLayout(self)
+        v.addWidget(QLabel(f'{title}\n{channel}' if title else channel))
+        info = QLabel(f'Tick the replicates to exclude. At least {core.MIN_KEPT_REPLICATES} must remain. '
+                      "Your choice replaces Dixon's test for this result and is saved with the project, "
+                      'with the reason.')
+        info.setWordWrap(True)
+        v.addWidget(info)
+        self.boxes = []
+        for i, value in enumerate(values, start=1):
+            box = QCheckBox(f'Replicate {i}: {numeric_text(value)} mg/L')
+            box.setChecked(i in current)
+            v.addWidget(box)
+            self.boxes.append(box)
+        self.reason = QLineEdit()
+        self.reason.setPlaceholderText('Reason (required), for example "bubble seen in the nebulizer"')
+        self.reason.setText(((self.project.assignments[sequence].replicate_exclusions or {}).get(channel) or {})
+                            .get('reason', ''))
+        v.addWidget(self.reason)
+        buttons = QDialogButtonBox()
+        self.save_btn = buttons.addButton('Save exclusion', QDialogButtonBox.AcceptRole)
+        self.keep_btn = buttons.addButton('Keep all replicates', QDialogButtonBox.ResetRole)
+        buttons.addButton('Cancel', QDialogButtonBox.RejectRole)
+        self.keep_btn.setEnabled(bool(current))
+        v.addWidget(buttons)
+        self.save_btn.clicked.connect(self.save)
+        self.keep_btn.clicked.connect(self.keep_all)
+        buttons.rejected.connect(self.reject)
+
+    def selected(self):
+        return [i for i, box in enumerate(self.boxes, start=1) if box.isChecked()]
+
+    def _apply(self, numbers, reason):
+        try:
+            draft = copy.deepcopy(self.project)
+            core.exclude_replicates(draft, self.sequence, self.channel, numbers, reason)
+            self.project = draft
+            self.accept()
+        except ValueError as exc:
+            ui.warn(self, 'Exclude replicates by hand', exc)
+
+    def save(self):
+        self._apply(self.selected(), self.reason.text())
+
+    def keep_all(self):
+        self._apply([], '')
 
 
 class IdentificationDetailsDialog(QDialog):

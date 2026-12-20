@@ -755,7 +755,7 @@ def _final_acid_after_standards(project, last, state):
     """An acid named as a sample blank at the very end, after the standards that follow the
     samples, is not used when a blank already stands between the last sample and those
     standards (e.g. "HNO3 1.5% samples std" just after the samples). The blank closest to the
-    samples is the sample blank; the last acid of the session is not used (Luis, October 2026)."""
+    samples is the sample blank; the last acid of the session is not used (laboratory operator, October 2026)."""
     stds = [a.sequence for a in project.assignments.values() if a.role == 'Standard' and a.sequence > last]
     if not stds:
         return
@@ -771,7 +771,7 @@ def _final_acid_after_standards(project, last, state):
 
 
 def _acid_sample_blanks(project, acids, first, last, state):
-    """The laboratory's rule when no measurement is labelled as a blank (Luis, October 2026):
+    """The laboratory's rule when no measurement is labelled as a blank (laboratory operator, October 2026):
     the sample blank is the acid (HNO3 1.5 %) measured just before the first sample and the
     acid measured just after the last sample. The acid after the samples also serves as the
     standard blank of the standards that follow it. An acid between the samples is a rinse

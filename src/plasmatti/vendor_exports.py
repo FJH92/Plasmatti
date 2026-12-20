@@ -32,7 +32,8 @@ VENDOR_UNITS = {'mg/l': 1.0, 'ppm': 1.0, 'mg/dm3': 1.0, 'µg/l': 1e-3, 'ug/l': 1
 # "Ca 317.933 nm", "Ca317.933", "Ca (317.933 nm)", "Fe 238.204 [Radial]", "Na 589.592 nm - Axial".
 VENDOR_LINE_RE = re.compile(
     r'^\s*([A-Z][a-z]?)\s*\(?\s*(\d{2,3}(?:[.,]\d{1,4})?)\s*(?:nm)?\s*\)?\s*(?:\{[^}]*\})?\s*[-–,]?\s*'
-    r'(?:[\(\[]\s*)?(axial|radial|ax|rad|aqueous[- ]?axial|aqueous[- ]?radial|dual|unknown)?(?:\s*[\)\]])?\s*'
+    r'(?:[\(\[]\s*)?(axial|radial|ax|rad|(?:aqueous|organic)[- ]?(?:axial|radial)(?:-[A-Za-z]{1,8})?|dual|unknown)?'
+    r'(?:\s*[\)\]])?\s*'
     r'(?:\{[^}]*\})?\s*$', re.I)
 VENDOR_PROFILE_VERSION = 1
 
@@ -137,10 +138,76 @@ def vendor_unit_known(text):
     return vendor_unit_factor(text) is not None or vendor_molar_unit(text) is not None
 
 
-def read_vendor_table(path):
-    """The first sheet of a workbook, or a CSV or text file (separator and encoding found from the file), as rows of
-    cell texts. Numbers in a workbook are kept as numbers."""
+SPREADSHEET_ML = 'urn:schemas-microsoft-com:office:spreadsheet'
+
+
+def is_spreadsheet_ml(path):
+    """True for an Excel 2003 XML workbook (SpreadsheetML), the XML export of Qtegra and other programs."""
     p = Path(path)
+    if p.suffix.lower() != '.xml' or not p.is_file():
+        return False
+    with open(p, 'rb') as fh:
+        head = fh.read(4000)
+    return SPREADSHEET_ML.encode() in head
+
+
+def read_spreadsheet_ml(path):
+    """The first worksheet of an Excel 2003 XML workbook as rows of cells (numbers as numbers). Empty cells and
+    rows skipped with ss:Index are filled in, so columns keep their place. Files with a DOCTYPE or entity
+    declarations are refused (no expansion of entities)."""
+    import xml.etree.ElementTree as ET
+    p = Path(path)
+    if p.stat().st_size > 300_000_000:
+        raise ValueError(f'{p.name}: the file is too large.')
+    raw = p.read_bytes()
+    if b'<!DOCTYPE' in raw[:20000] or b'<!ENTITY' in raw:
+        raise ValueError(f'{p.name}: the XML file declares a document type or entities, which Plasmatti does not read.')
+    ss = '{%s}' % SPREADSHEET_ML
+    rows, in_sheet, done = [], False, False
+    for event, el in ET.iterparse(io.BytesIO(raw), events=('start', 'end')):
+        if done:
+            break
+        if event == 'start' and el.tag == ss + 'Worksheet':
+            in_sheet = True
+        elif event == 'end' and el.tag == ss + 'Worksheet':
+            done = True
+        elif event == 'end' and in_sheet and el.tag == ss + 'Row':
+            at = el.get(ss + 'Index')
+            if at is not None:
+                while len(rows) < int(at) - 1:
+                    rows.append([])
+            row = []
+            for cell in el.findall(ss + 'Cell'):
+                at = cell.get(ss + 'Index')
+                if at is not None:
+                    while len(row) < int(at) - 1:
+                        row.append('')
+                data = cell.find(ss + 'Data')
+                text = '' if data is None else ''.join(data.itertext())
+                if data is not None and data.get(ss + 'Type') == 'Number':
+                    try:
+                        value = float(text)
+                    except ValueError:
+                        value = text
+                else:
+                    value = text
+                row.append(value)
+                merge = cell.get(ss + 'MergeAcross')
+                if merge:
+                    row.extend([''] * int(merge))
+            rows.append(row)
+            el.clear()
+    if not in_sheet:
+        raise ValueError(f'{p.name}: no worksheet was found in the XML workbook.')
+    return rows
+
+
+def read_vendor_table(path):
+    """The first sheet of a workbook (also an Excel 2003 XML workbook), or a CSV or text file (separator and
+    encoding found from the file), as rows of cell texts. Numbers in a workbook are kept as numbers."""
+    p = Path(path)
+    if is_spreadsheet_ml(p):
+        return read_spreadsheet_ml(p)
     if p.suffix.lower() in importers._SPREADSHEET:
         sheets = tables.read_workbook(str(p))
         if not sheets:
@@ -197,7 +264,14 @@ def _vendor_decimal(rows, first):
 
 
 QTEGRA_QUANTITIES = {'mean': 'ExtCal.Average', 'sd': 'ExtCal.STD', 'rsd': 'ExtCal.RSD',
-                     'nominal': 'ExtCal.StandardConcentration'}
+                     'nominal': 'ExtCal.StandardConcentration', 'rep': 'ExtCal.Concentration',
+                     'calibration': 'MeasuredConcentration.Average'}
+# ExtCal.Average and ExtCal.Concentration are corrected for the dilution or special blank set in Qtegra;
+# MeasuredConcentration.Average is the concentration in the measured solution, without that correction
+# (Qtegra ISDS 2.10 SR3 software manual, BRE0015330 C, Table 6-3). When both are exported and differ, the
+# measured solution is used (_to_measured_solution), as for Agilent ICP Expert.
+# 'rep': the concentration of each run (one column per run and line; the run number, from 0, is in the row
+# between the quantity row and the line row), as in a Qtegra export with the individual runs.
 LONG_ALIASES = {
     'label': ('solution label', 'sample label', 'sample id', 'sample name', 'sample', 'solution', 'label', 'name'),
     'sequence': ('sequence', 'seq', 'seq.', 'run', 'run no', 'run number', 'measurement', '#', 'no', 'no.', 'index'),
@@ -291,6 +365,9 @@ def _vendor_solutions_wide(rows, profile, decimal, problems):
     quantities = profile.get('quantities') or {'mean': None}
     columns = defaultdict(dict)               # quantity field -> {column: channel}
     factors, converted = {}, set()
+    run_of = {}                               # per-run column -> run number
+    partial = set()                           # measurements whose runs are not all in the export
+    empty = []                                # measurements without any value
     for c, cell in enumerate(rows[line_row]):
         channel = vendor_channel(cell)
         if channel is None:
@@ -299,7 +376,17 @@ def _vendor_solutions_wide(rows, profile, decimal, problems):
         field_ = next((f for f, name in quantities.items() if name is None or name == quantity), None)
         if field_ is None:
             continue
-        if channel in columns[field_].values():
+        if field_ == 'rep':
+            run = None
+            for k in range(q_row + 1, line_row) if q_row is not None else ():
+                try:
+                    run = int(_vendor_number(rows[k][c], 'dot')) if c < len(rows[k]) else run
+                except (TypeError, ValueError):
+                    pass
+            if run is None:
+                continue                      # a per-run column without its run number is not used
+            run_of[c] = run
+        elif channel in columns[field_].values():
             raise ValueError(f'The line "{_cell_text(cell)}" appears twice for the same quantity; Plasmatti cannot tell the '
                              'two columns apart. Remove one of them from the export.')
         columns[field_][c] = channel
@@ -312,7 +399,7 @@ def _vendor_solutions_wide(rows, profile, decimal, problems):
             converted.add(element)
     if not columns.get('mean'):
         raise ValueError('No column of mean concentrations was found for any emission line.')
-    for field_ in ('mean', 'sd', 'nominal'):
+    for field_ in ('mean', 'sd', 'nominal', 'rep'):
         for c, channel in columns.get(field_, {}).items():
             if factors.get(c) is None:
                 unit = _cell_text(rows[unit_row][c]) if unit_row is not None and c < len(rows[unit_row]) else ''
@@ -345,10 +432,29 @@ def _vendor_solutions_wide(rows, profile, decimal, problems):
                     continue
                 if value is None:
                     continue
+                if field_ == 'rep':
+                    lines[channel].setdefault('_runs', []).append((run_of[c], value * factors[c]))
+                    continue
                 lines[channel][field_] = value if field_ == 'rsd' else value * factors[c]
+        for channel, line in lines.items():
+            runs = sorted(line.pop('_runs', []))
+            expected = sum(1 for ch in columns.get('rep', {}).values() if ch == channel)
+            if runs and 'error' not in line and len(runs) == expected and expected >= 2:
+                line['reps'] = [v for _, v in runs]
+            elif runs and expected >= 2:
+                partial.add((index, label))
+        if not lines:
+            empty.append(f'{label} (row {r + 1})')
         solutions[index] = {'label': label, 'sequence': seq, 'position': position, 'lines': dict(lines), 'row': r + 1}
+    if empty:
+        problems.append(f'{len(empty)} measurement(s) have no values in the export (empty or N/A), so they are not '
+                        'imported: ' + ', '.join(empty[:6]) + (', and others.' if len(empty) > 6 else '.'))
     if converted:
         problems.append(_molar_note(converted))
+    if partial:
+        names = sorted({name for _, name in partial})
+        problems.append(f'For {len(partial)} measurement(s) the export does not give the concentration of every run (for '
+                        f'example {", ".join(names[:3])}); their means are used, without the replicate test.')
     return solutions
 
 

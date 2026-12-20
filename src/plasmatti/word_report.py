@@ -299,6 +299,9 @@ def _calc_formulas(doc, st, solid, dry, unit):
                   [1700] + [700] * len(core.DIXON_Q95), size=17)
         doc.para('The test is used only when the result without removal is at or above the limit. Results below the limit '
                  'keep all replicates (removing one there would not change the reported "<limit").')
+        doc.para('The analyst can instead exclude replicates of a sample by hand, with a reason (at least three remain). '
+                 "For that result Dixon's test is not used; the exclusion and its reason are shown with the result and "
+                 'saved in the project.')
     doc.para("If no replicate was removed, the instrument's own mean and SD are used (they carry more digits than the "
              'exported replicates); otherwise x̄ and s are recalculated from the kept replicates.')
 
@@ -494,9 +497,12 @@ def write_calculation_docx(project, analysis, path):
     overview += [['Replicates removed', str(removed)], ['Above the highest standard', str(above)],
                  [f'Standards more than {int(core.STANDARD_CHECK_TOLERANCE * 100)} % from nominal', str(std_checks)]]
     doc.table(overview, [5000, 1600], size=18, align=['left', 'right'])
-    doc.para([_dx_run('Independent check: ', bold=True),
-              f'every number in this report was recalculated from the instrument values, separately from the program, '
-              f'and compared with the program\'s results. Differences found: {len(checks)}.'])
+    doc.para([_dx_run('Second calculation: ', bold=True),
+              'every number in this report was calculated again from the instrument values with a separate '
+              'implementation of the formulas (Dixon test, interpolation, blank subtraction, correction with the '
+              'standards, conversion) and compared with the program\'s results. The choice of readings for each '
+              'sample (which blanks, standards and drift readings bracket it) and the drift-solution factor are '
+              f'taken from the program. Differences found: {len(checks)}.'])
     if checks:
         for line in checks[:50]:
             doc.para(_dx_run(line, color='C00000'), indent=567)

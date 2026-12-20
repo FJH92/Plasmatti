@@ -918,6 +918,9 @@ def load_run_files(paths, *, prefer='auto', autosampler_path=None, details=None,
     averages = [p for p in measurement_files if Path(p).suffix.lower() in ('.xls', '.xlsx') and p not in summaries and re.search(r'\bavg\b|cross.?table', Path(p).name, re.I)]
     spreadsheet_problems, vendors = [], []
     for p in measurement_files:
+        if vendor_exports.is_spreadsheet_ml(p):
+            vendors.append(p)                  # an Excel 2003 XML workbook, such as a Qtegra XML export
+            continue
         if Path(p).suffix.lower() in _SPREADSHEET and p not in summaries and p not in averages:
             kind = classify_workbook(p)
             if kind == 'summary':

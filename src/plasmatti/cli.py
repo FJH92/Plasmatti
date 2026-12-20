@@ -41,7 +41,7 @@ def build_parser():
     p.add_argument('--run', help='Exact run path from the history command')
     p.add_argument('--demo', action='store_true', help='Use the invented demo session (dilutions from the sample names accepted).')
     p.add_argument('--replicates', nargs='+', help='One replicate CSV and/or one replicate PDF, or the instrument database (results.mdb)')
-    p.add_argument('--day', help='Day to import from the instrument database: its name ("02122026 - Luis") or date (02.12.2026)')
+    p.add_argument('--day', help='Day to import from the instrument database: its name ("02122026 - Name") or date (02.12.2026)')
     p.add_argument('--autosampler', help='Autosampler XLS, XLSX, or CSV mapping')
     p.add_argument('--output', required=True, help='Folder in which a new, uniquely named output folder is created')
     p.add_argument('--method', help='Exact bundled method label or XLS/XLSX/CSV method file (complete replacement)')
@@ -60,6 +60,9 @@ def build_parser():
                    help='Confirm the remaining preparation values as shown (e.g. no additional dilution)')
     p.add_argument('--regime', action='append', default=[], metavar='SEQ:ELEMENT:low|high',
                    help='Recorded low/high standard decision for an ambiguous result (repeatable)')
+    p.add_argument('--exclude-replicates', action='append', default=[], metavar='SEQ:CHANNEL:N[,N]:REASON',
+                   help='Exclude replicates of a sample by hand (numbers from 1), with a reason; this replaces Dixon\'s test '
+                        'for that result. CHANNEL as in the project, for example "Ca 317.933 axial".')
     p.add_argument('--compare', help='Edited AVG or report workbook (XLS/XLSX) to compare with')
     p.add_argument('--save-project', action='store_true', help='(Always done; kept for compatibility)')
     p.add_argument('--extra-files', action='store_true', help='Also write Results.csv and Audit.json')
@@ -222,6 +225,16 @@ def cli_main(argv=None):
             pass
             project.decision_log.append({'action': 'standard_regime_decision', 'time': core.utc_now(), 'sequence': seq,
                                          'element': element, 'choice': choice, 'reason': 'CLI --regime'})
+        for spec in args.exclude_replicates:
+            parts = spec.split(':')
+            try:
+                seq, channel, numbers, reason = int(parts[0]), parts[1], parts[2], ':'.join(parts[3:])
+                numbers = [int(x) for x in numbers.split(',') if x.strip()]
+            except (ValueError, IndexError):
+                raise ValueError(f'--exclude-replicates {spec!r}: use SEQ:CHANNEL:N[,N]:REASON') from None
+            if seq not in project.assignments or channel not in project.channels:
+                raise ValueError(f'--exclude-replicates {spec!r}: unknown sequence or channel.')
+            core.exclude_replicates(project, seq, channel, numbers, reason)
         result = identification.analyze_identified(project)
         pathsout = workbooks.export_analysis(project, result, args.output, extra_files=args.extra_files)
         if args.compare:

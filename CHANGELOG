@@ -13,4 +13,9 @@
 * Built-in limit table and synthetic demonstration sessions (liquid, solid, and other instruments' layouts).
 * Exports a review workbook, a report workbook, a Word report with every rule and calculation, a detailed calculations workbook, and a project file (described in `docs/project_file.md`) that can be reopened and recalculated. Every output file carries the citation.
 * `--make-exe` creates a standalone Windows executable; its icon is made from the logo.
-* 115 automatic tests, run on Python 3.10, 3.13 and 3.15.
+* Replicates of a sample can be excluded by hand on the Results page ("Exclude replicates by hand") or with `--exclude-replicates` on the command line. A reason is required, at least three replicates remain, and for that result Dixon's Q test is not used. The exclusion is saved in the project file (`replicate_exclusions`) and in the decision log, and shown in the explanations and the Word report.
+* The second calculation in the export (Calculations explained, Word report) has its own implementation of the Dixon test, the RSD, the interpolation by position and the two-line test, separate from the engine. The Word report calls it "Second calculation" and says that the choice of readings is taken from the program.
+* Documentation: Dixon's test is used for results at or above the limit (as the program does); the replicate rule applies to four to ten replicates.
+* Plasmatti's Excel files name Plasmatti as author and application.
+* Thermo Qtegra exports with the concentration of each run (`ExtCal.Concentration`) give the replicates, so the replicate rules apply; a dilution set in Qtegra is taken out with `MeasuredConcentration.Average`; Excel 2003 XML workbooks (SpreadsheetML) are read; measurements without values (empty or N/A) and incomplete runs are named in the import notes.
+* 128 automatic tests, run on Python 3.10, 3.13 and 3.15.
