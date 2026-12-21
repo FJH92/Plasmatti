@@ -52,6 +52,7 @@ Plasmatti carries out these steps through a guided wizard that needs no programm
 * `docs/project_file.md` – description of the project file, field by field
 * `docs/threshold_tests.md` – the thresholds of the calculation rules tested on archived instrument runs
 * `docs/method_library.md` – the built-in limit table (example values) and how to use your own
+* `examples/real/` – a real ICP-OES run (anonymised) with its processing by hand and by Plasmatti (see its README.txt)
 * `docs/comparison_table.md` – what other ICP-OES programs do after the measurement, with sources
 * `tests/` – automatic tests
 * `sample_data/` – the demonstration sessions as files: liquid, solid, and in the export layouts of other instruments (the same files are in `src/plasmatti/data`)

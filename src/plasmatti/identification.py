@@ -728,6 +728,16 @@ BETWEEN_BLOCKS_SOURCE = ('Acid between two blocks of samples: not used (each blo
                          'blanks just before and just after it)')
 
 
+def _method_summary(method, rec, lib_):
+    """The method for the identification summary: its name (or that the file names give none) and where the
+    preference order and the limits come from."""
+    if rec.get('status') == 'MASTER':
+        name = 'not named in the file names' if not method or method == core.MASTER_NAME else method
+        return f'{name} (preference order and limits: {(rec.get("source") or core.MASTER_NAME).lower()})'
+    name = methods.describe_method(method, lib_) if method else 'not identified'
+    return f'{name} ({rec.get("status", "UNRESOLVED").replace("_", " ").lower()})'
+
+
 def where_measured(assignments, sequence) -> str:
     """How a measurement is named in messages: the instrument's sequence number and the autosampler position,
     which is on the autosampler sheet ("measurement 15, position 43")."""
@@ -1092,7 +1102,7 @@ def identification_summary(project, report=None):
     parts = [', '.join([n(c.get('Sample', 0), 'sample'), n(c.get('Sample blank', 0) + c.get('Both blanks', 0), 'sample blank'),
                         n(c.get('Standard', 0), 'standard'), n(c.get('Standard blank', 0) + c.get('Both blanks', 0), 'standard blank')])
              + (f', {c.get("Ignore", 0)} ignored (rinse/cleanup)' if c.get('Ignore') else ''),
-             f'Method: {methods.describe_method(project.settings.method, lib_) if project.settings.method else "not identified"} ({rec.get("status", "UNRESOLVED").replace("_", " ").lower()})',
+             'Method: ' + _method_summary(project.settings.method, rec, lib_),
              f'Analyst identification decisions: {overrides}']
     blocks = sample_blocks(project.assignments)
     if len(blocks) > 1:

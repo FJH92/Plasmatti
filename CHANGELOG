@@ -18,4 +18,5 @@
 * Documentation: Dixon's test is used for results at or above the limit (as the program does); the replicate rule applies to four to ten replicates.
 * Plasmatti's Excel files name Plasmatti as author and application.
 * Thermo Qtegra exports with the concentration of each run (`ExtCal.Concentration`) give the replicates, so the replicate rules apply; a dilution set in Qtegra is taken out with `MeasuredConcentration.Average`; Excel 2003 XML workbooks (SpreadsheetML) are read; measurements without values (empty or N/A) and incomplete runs are named in the import notes.
+* A real run (anonymised, 86 samples) with its processing by hand and by Plasmatti, in `examples/real`.
 * 138 automatic tests, run on Python 3.10, 3.13 and 3.15.
