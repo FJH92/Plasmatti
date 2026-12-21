@@ -24,7 +24,7 @@ CALC_TEXT_NAME = 'Calculations explained.txt'
 
 # --------------------------------------------------------------------------
 # The arithmetic of the check is written here a second time, separately from the engine (core.py): the Dixon
-# test with its own table of critical values, the RSD, the interpolation by position and the test whether the
+# and Grubbs tests with their own tables of critical values, the RSD, the interpolation by position and the test whether the
 # replicates lie on both sides of the low standard. Only the choice of readings (which blanks, standards and
 # drift readings bracket a sample) is taken from the engine; the arithmetic on them is done here.
 # --------------------------------------------------------------------------
@@ -51,6 +51,33 @@ def _q_test(values):
     else:
         q, i, side = gap_low, ranked[0][0], 'smallest'
     return (i if q > _Q95[n] else None), q, _Q95[n], side
+
+
+# Grubbs' test, 95 %, two-sided: G_crit = (n - 1)/sqrt(n) * sqrt(t^2/(n - 2 + t^2)), t the upper 0.05/(2n) point of
+# Student's t with n - 2 degrees of freedom (Grubbs, Technometrics 11 (1969) 1-21). Values computed separately
+# from the engine, which calculates them with its own t distribution.
+_G95 = {3: 1.154, 4: 1.481, 5: 1.715, 6: 1.887, 7: 2.020, 8: 2.127, 9: 2.215, 10: 2.290, 11: 2.355, 12: 2.412,
+        13: 2.462, 14: 2.507, 15: 2.548, 16: 2.586, 17: 2.620, 18: 2.652, 19: 2.681, 20: 2.708, 21: 2.734,
+        22: 2.758, 23: 2.780, 24: 2.802, 25: 2.822, 26: 2.841, 27: 2.859, 28: 2.876, 29: 2.893, 30: 2.908}
+
+
+def _g_test(values):
+    """Grubbs' G for the replicate farthest from the mean (the larger end when both are equally far).
+    Returns (index of the outlier or None, G, G_crit, 'largest' / 'smallest' / '')."""
+    n = len(values)
+    if n not in _G95:
+        return None, None, None, ''
+    m = sum(values) / n
+    s = math.sqrt(sum((v - m) ** 2 for v in values) / (n - 1))
+    ranked = sorted(enumerate(values), key=lambda iv: (iv[1], iv[0]))
+    if s <= 0:
+        return None, 0.0, _G95[n], ''
+    up, down = (ranked[-1][1] - m) / s, (m - ranked[0][1]) / s
+    if up >= down:
+        g, i, side = up, ranked[-1][0], 'largest'
+    else:
+        g, i, side = down, ranked[0][0], 'smallest'
+    return (i if g > _G95[n] else None), g, _G95[n], side
 
 
 def _rsd(values):
@@ -111,6 +138,11 @@ def _rules_text(w, st, solid, dry, unit):
         w("  Replicates: Dixon's Q test at 95 % on the most extreme replicate (the smallest or the largest):")
         w('             Q = |suspect - nearest replicate| / (largest - smallest); the suspect is removed only if')
         w('             Q > Q_crit (3 replicates 0.970, 4: 0.829, 5: 0.710, 6: 0.625, 7: 0.568). One test only.')
+        w('             Used only when the result without removal is above the limit; otherwise all replicates are kept.')
+    elif rule == 'grubbs':
+        w("  Replicates: Grubbs' test at 95 % (two-sided) on the replicate farthest from the mean:")
+        w('             G = |suspect - x̄| / s; the suspect is removed only if G > G_crit')
+        w('             (4 replicates 1.481, 5: 1.715, 6: 1.887, 7: 2.020, 8: 2.127, 10: 2.290). One test only.')
         w('             Used only when the result without removal is above the limit; otherwise all replicates are kept.')
     w('             If nothing is removed, the instrument\'s own mean and SD are used (they have more digits')
     w('             than the exported replicates); otherwise x̄ and s are recalculated from the kept replicates.')
@@ -381,26 +413,35 @@ def _explain_result(w, check, flag, project, analysis, ctx, r, cfg, solid, dry, 
         w(f'  Replicates (mg/L): {", ".join(_n(v) for v in values)}')
         initial = reading.instrument_rsd if summary and reading.instrument_rsd is not None else _rsd(values)
         w(f'  RSD = {_n(initial, 4)} %' + (' (instrument value)' if summary and reading.instrument_rsd is not None else ''))
+        grubbs = st.replicate_rule == 'grubbs'
+        test_name = "Grubbs' test" if grubbs else "Dixon's test"
+        letter, short = ('G', 'Grubbs') if grubbs else ('Q', 'Dixon')
         by_hand = ((a.replicate_exclusions or {}).get(r.channel) or {})
         by_hand_ids = sorted({int(i) for i in by_hand.get('replicates', [])})
         if by_hand_ids:
             removed_idx = [i - 1 for i in by_hand_ids]
             why = by_hand.get('reason', '')
             w(f'    Excluded by the analyst: replicate {", ".join(map(str, by_hand_ids))}'
-              + (f' ({why})' if why else '') + "; Dixon's test is not used for this result.")
+              + (f' ({why})' if why else '') + f'; {test_name} is not used for this result.')
             rec['test'] = 'excluded by the analyst'
         elif not st.auto_filter:
             w('    Replicate removal is switched off: all replicates kept.')
         elif len(values) < 4:
-            w(f'    Dixon test not used with {len(values)} replicates: at least 3 are always kept; all kept.')
+            w(f'    {short} test not used with {len(values)} replicates: at least 3 are always kept; all kept.')
             rec['test'] = 'none (3 replicates)'
         else:
-            idx, q, crit, side = _q_test(values)
+            idx, q, crit, side = _g_test(values) if grubbs else _q_test(values)
             if q is None:
-                w(f'    Dixon test not possible with {len(values)} replicates; all kept.')
+                w(f'    {short} test not possible with {len(values)} replicates; all kept.')
             else:
                 order = sorted(values)
-                if side == 'largest':
+                if grubbs:
+                    m_ = sum(values) / len(values)
+                    s_ = math.sqrt(sum((v - m_) ** 2 for v in values) / (len(values) - 1))
+                    far = order[-1] if side == 'largest' else order[0]
+                    w(f'    Grubbs: x̄ = {_n(m_)}, s = {_n(s_)}; suspect = {side or "none"} {_n(far)}; '
+                      f'G = |{_n(far)} - {_n(m_)}| / {_n(s_)} = {q:.3f}')
+                elif side == 'largest':
                     w(f'    Dixon: suspect = largest {_n(order[-1])}; Q = ({_n(order[-1])} - {_n(order[-2])}) / ({_n(order[-1])} - {_n(order[0])})'
                       f' = {q:.3f}')
                 elif side == 'smallest':
@@ -408,17 +449,17 @@ def _explain_result(w, check, flag, project, analysis, ctx, r, cfg, solid, dry, 
                       f' = {q:.3f}')
                 else:
                     w('    Dixon: all replicates equal; Q = 0.')
-                rec['test'] = f'Q {q:.3f} ' + ('≤' if idx is None else '>') + f' {crit:.3f}'
+                rec['test'] = f'{letter} {q:.3f} ' + ('≤' if idx is None else '>') + f' {crit:.3f}'
                 if idx is None:
-                    w(f'    Q = {q:.3f} ≤ Q_crit {crit:.3f} ({len(values)} replicates): no outlier, all replicates kept.')
-                elif any(n.startswith('No limit for this wavelength: Dixon') for n in r.notes):
+                    w(f'    {letter} = {q:.3f} ≤ {letter}_crit {crit:.3f} ({len(values)} replicates): no outlier, all replicates kept.')
+                elif any(n.startswith('No limit for this wavelength:') and 'not applied' in n for n in r.notes):
                     rec['test'] += ' (no limit)'
-                    w(f'    Q = {q:.3f} > Q_crit {crit:.3f}, but this wavelength has no limit, so the test is not applied: all replicates kept.')
-                elif any('Dixon' in n and 'not applied' in n for n in r.notes):
+                    w(f'    {letter} = {q:.3f} > {letter}_crit {crit:.3f}, but this wavelength has no limit, so the test is not applied: all replicates kept.')
+                elif any(n.startswith('Below the limit:') and 'not applied' in n for n in r.notes):
                     rec['test'] += ' (below limit)'
-                    w(f'    Q = {q:.3f} > Q_crit {crit:.3f}, but the result without removal is below the limit: all replicates kept.')
+                    w(f'    {letter} = {q:.3f} > {letter}_crit {crit:.3f}, but the result without removal is below the limit: all replicates kept.')
                 else:
-                    w(f'    Q = {q:.3f} > Q_crit {crit:.3f}: replicate {idx + 1} ({_n(values[idx])}) is an outlier and is removed.')
+                    w(f'    {letter} = {q:.3f} > {letter}_crit {crit:.3f}: replicate {idx + 1} ({_n(values[idx])}) is an outlier and is removed.')
                     removed_idx = [idx]
         rec['removed'] = [i + 1 for i in removed_idx]
         kept_ids = [i + 1 for i in range(len(values)) if i not in removed_idx]

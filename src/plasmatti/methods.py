@@ -7,6 +7,7 @@ import copy
 import csv
 import io
 import json
+import os
 import math
 import re
 
@@ -104,12 +105,66 @@ def read_method_file(path):
     return parse_method_csv(path)
 
 
+OWN_TABLE_NAME = 'Own limit table'
+
+
+def own_library_file():
+    """Where a laboratory keeps its own method library: the file named by the environment variable
+    PLASMATTI_LIBRARY, or method_library.json in Plasmatti's settings folder (beside the saved export layouts)."""
+    env = os.environ.get('PLASMATTI_LIBRARY', '').strip()
+    if env:
+        return Path(env).expanduser()
+    base = os.environ.get('APPDATA') or os.environ.get('XDG_CONFIG_HOME') or str(Path.home() / '.config')
+    return Path(base) / 'Plasmatti' / 'method_library.json'
+
+
+def bundled_library():
+    """The library that comes with Plasmatti: one limit table with example values (see its notice)."""
+    return json.loads(resources.data_file('method_library.json').decode('utf-8'))
+
+
 def load_library(path=None):
-    """The method library: the bundled one, or the JSON file at `path` (empty when that file does not exist)."""
-    if not path:                                   # the library that comes with Plasmatti
-        return json.loads(resources.data_file('method_library.json').decode('utf-8'))
+    """The method library. Without `path`: the laboratory's own library file when it exists (own_library_file),
+    otherwise the built-in one. With `path`: that JSON file (empty when it does not exist)."""
+    if not path:
+        own = own_library_file()
+        if not own.is_file():
+            return bundled_library()
+        try:
+            lib = json.loads(own.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as exc:
+            raise ValueError(f'The method library {own} cannot be read ({exc}). Correct or remove the file.') from exc
+        lib['library_file'] = str(own)
+        master = master_record(lib)
+        if master is not None:
+            master.setdefault('table_name', OWN_TABLE_NAME)
+        return lib
     path = Path(path)
     return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'methods': [], 'standard_groups': []}
+
+
+def make_library(table_path, out_path=None, *, name=OWN_TABLE_NAME):
+    """Write a laboratory's own method library from a limit table (XLS, XLSX or CSV; see read_method_file).
+    The table then gives the preference order and the limits for every run. Returns the path written; an
+    existing file is not replaced."""
+    out = Path(out_path) if out_path else own_library_file()
+    if out.exists():
+        raise FileExistsError(f'{out} exists already; move or remove it first.')
+    channels = read_method_file(table_path)
+    rows = []
+    for ch, cfg in sorted(channels.items()):
+        rows.append({'channel': ch, 'preference_order': cfg.preference_order, 'dl_mg_l': cfg.dl_mg_l,
+                     'dl_mg_kg': cfg.dl_mg_kg, 'manual_select': False, 'enabled': True, 'limit_kind': cfg.limit_kind,
+                     'limit_source': f'{name} | ' + (cfg.limit_source.split(' | ', 1)[1] if ' | ' in cfg.limit_source else ''),
+                     'limit_source_sha256': cfg.limit_source_sha256})
+    lib = {'schema_version': 1, 'origin': f'Made with Plasmatti from {Path(table_path).name}',
+           'notice': 'The laboratory\'s own limit table.', 'master_id': name,
+           'methods': [{'id': name, 'label': name, 'table_name': name, 'source': Path(table_path).name,
+                        'sha256': core.checksum(str(table_path)), 'issues': [], 'channels': rows}],
+           'standard_groups': []}
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(lib, ensure_ascii=False, indent=1), encoding='utf-8')
+    return out
 
 
 def method_elements(entry):
@@ -316,10 +371,11 @@ def apply_master(project, master, outcome, method):
         name = method.get('label', '')
     elif method is not None:
         name = method.get('label', '')
+    table = master.get('table_name') or core.MASTER_NAME
     chans = master_channels(project.channels, master)
     vendor = bool((project.source_comparison or {}).get('export_profile'))
     if not chans and not vendor:
-        project.method_notes = ['LIMIT TABLE: no measured line is in the built-in limit table.']
+        project.method_notes = [f'LIMIT TABLE: no measured line is in the {table[0].lower() + table[1:]}.']
         return
     if not chans:
         # An export of another instrument whose lines are not in the table: the results are calculated without
@@ -328,24 +384,23 @@ def apply_master(project, master, outcome, method):
         project.settings.method = label
         project.method_element_order = sorted({core.split_channel(ch)[0] for ch in project.channels})
         project.method_recognition = dict(outcome or {})
-        project.method_recognition.update(status='MASTER', label=label, source=core.MASTER_NAME,
-                                          message='None of the measured lines is in the built-in limit table.',
+        project.method_recognition.update(status='MASTER', label=label, source=table,
+                                          message=f'None of the measured lines is in the {table[0].lower() + table[1:]}.',
                                           unmatched_channels=sorted(project.channels))
-        project.method_notes = ['None of the measured lines is in the built-in limit table, so the results have no '
+        project.method_notes = [f'None of the measured lines is in the {table[0].lower() + table[1:]}, so the results have no '
                                 'reporting limit. You can import your own limits with the Method button.']
         project.decision_log.append({'action': 'no_limit_table', 'time': core.utc_now(), 'method': label})
         return
-    pass
     label = name or core.MASTER_NAME
     for cfg in chans.values():               # the table's file name is not shown anywhere
         where = (cfg.limit_source or '').split(' | ', 1)
-        cfg.limit_source = core.MASTER_NAME + (' | ' + where[1] if len(where) > 1 else '')
+        cfg.limit_source = table + (' | ' + where[1] if len(where) > 1 and where[1] else '')
     evidence = list(outcome.get('evidence', []))
-    replace_method(project, chans, label=label, source=core.MASTER_NAME, sha256=master.get('sha256', ''),
-                   status='MASTER', message='Preference order and limits from the built-in limit table for every measured line.',
+    replace_method(project, chans, label=label, source=table, sha256=master.get('sha256', ''),
+                   status='MASTER', message=f'Preference order and limits from the {table[0].lower() + table[1:]} for every measured line.',
                    issues=[], evidence=evidence)
     project.method_notes = [n for n in project.method_notes if not n.startswith('Method: ')]
-    project.method_notes.append('Preference order and limits: built-in limit table'
+    project.method_notes.append(f'Preference order and limits: {table[0].lower() + table[1:]}'
                                 + (f'; method name from the file names: {name}' if name else '') + '.')
     project.method_recognition['method_name'] = name
     project.method_recognition['master'] = master.get('id', '')

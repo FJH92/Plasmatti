@@ -138,7 +138,7 @@ IMPORT_HELP = (
     'When the export gives the standards\' '
     'concentrations, those solutions are the standards (repeats with the same name too), and a solution whose name '
     'only looks like a standard becomes a question. When the export has only the mean and standard deviation of each '
-    'measurement, the replicate rules (such as Dixon\'s Q test) cannot be applied, and the results say so.\n'
+    'measurement, the replicate rules (Dixon\'s or Grubbs\' test) cannot be applied, and the results say so.\n'
     'The run can have standards before, between and after the samples: each sample is corrected with the standards '
     'nearest before and after it, and the samples after the last standards with those standards alone. One standard '
     'level and one blank for the whole run are enough; the results say when they were used.\n'
@@ -1275,7 +1275,7 @@ def result_explanation(r, rsd_limit=3.0):
         steps.append(f'The instrument measured {len(reps)} replicates: {e(", ".join(g(x) for x in reps))} mg/L '
                      f'(RSD {pct(r.rsd_initial)}).')
         if r.rejected_indices:
-            how = "by Dixon's Q test (95 %)"
+            how = f'by {core.replicate_test_name(getattr(r, "replicate_rule", "dixon"))} (95 %)'
             steps.append(f'Replicate{"s" if len(r.rejected_indices) > 1 else ""} '
                          f'{e(", ".join(str(i) for i in r.rejected_indices))} '
                          f'{"were" if len(r.rejected_indices) > 1 else "was"} removed {how}. '
@@ -1415,7 +1415,7 @@ EXPORT_HELP = (
     'Click Browse to choose another folder. Plasmatti makes a new folder there each time, named after the run and '
     'the date, so nothing is ever overwritten and the run\'s own files are not changed.\n\n'
     '## The five files\n'
-    'ICP results - review.xlsx: the results for checking in the laboratory, in the usual report layout, coloured as '
+    'ICP results - review.xlsx: the results for checking, in the report layout, coloured as '
     'on the Results page, with remarks and a Notes sheet.\n'
     'ICP results - report.xlsx: the results for the researcher on one sheet, in the same layout without colours, '
     'remarks or marks, with the numbers stored rounded as shown, and how to cite Plasmatti. For solid samples it shows mg/kg only, with one limit per '
@@ -2892,7 +2892,7 @@ class ResultsPage(Page):
         self.regime_btn = QPushButton('Change low/high standard')
         rl.addWidget(self.regime_btn)
         self.replicate_btn = QPushButton('Exclude replicates by hand')
-        self.replicate_btn.setToolTip("Exclude replicates of this result, with a reason. This replaces Dixon's test "
+        self.replicate_btn.setToolTip("Exclude replicates of this result, with a reason. This replaces the outlier test "
                                       'for this result and is saved with the project.')
         rl.addWidget(self.replicate_btn)
         split.addWidget(right)

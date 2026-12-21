@@ -177,8 +177,8 @@ def calibration_check(curve, tolerance_pct=10.0):
     more than tolerance_pct from 100 %, a standard that moves the line by more than tolerance_pct, fewer than
     three standards, a narrow range, no line at all, r below POOR_CALIBRATION_R. Information only.
     'no_line': the instrument stored no line (its standards go downwards or nowhere); it then reports 0 for
-    every measurement of the wavelength, which Plasmatti never turns into a result (checked on the laboratory's
-    database: such a wavelength is either not chosen, or its results are BLOCKED because its standards read 0)."""
+    every measurement of the wavelength, which Plasmatti never turns into a result (checked on an
+    instrument database: such a wavelength is either not chosen, or its results are BLOCKED because its standards read 0)."""
     pts = [p for p in curve.get('points', []) if p['used'] and p['conc'] is not None and p['intensity'] is not None]
     out = {'rows': [], 'flags': [], 'no_line': False}
     a, b = curve.get('intercept'), curve.get('slope')
@@ -271,7 +271,7 @@ def instrument_window(grid):
     peak and subtracts a straight background line through two background points, which may lie between two
     measured points (the spectrum is read there along a straight line between them). This finds the 3 points
     and the two positions that give the instrument's net intensity for every replicate; checked on 1,620 of
-    1,638 wavelength-days of the laboratory's database, every replicate to the last digit. Returns {'window', 'exact'} or None:
+    1,638 wavelength-days of an instrument database, every replicate to the last digit. Returns {'window', 'exact'} or None:
     exact False when no such window gives the instrument's numbers (then the window is the closest one)."""
     n = grid['points']
     spectra = [s for s in grid['spectra'] if s['net'] is not None]
@@ -323,7 +323,7 @@ def instrument_window(grid):
 def window_reproduces(spectra, window):
     """(exact, worst): whether the window gives the instrument's net intensity of every replicate. Each replicate on
     its own: the difference against the size of that spectrum's numbers, so a small net intensity is held to the
-    same digits as a large one (G3). On the laboratory's database the largest difference is 3.6e-10."""
+    same digits as a large one (G3). On an instrument database of 1,638 wavelength-days the largest difference is 3.6e-10."""
     worst = max(abs(window_net(s['values'], window) - s['net']) / (max(abs(v) for v in s['values']) or 1.0)
                 for s in spectra)
     return worst < 1e-8, worst

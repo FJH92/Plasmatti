@@ -108,7 +108,7 @@ def materialize_run(archive,run:RunFolder,destination,max_bytes=1_000_000_000):
 
 
 def manual_calculation_rows(path):
-    """Read the laboratory's edited AVG calculation ledger, without evaluating formulas.
+    """Read an edited AVG calculation workbook, without evaluating formulas.
 
     Compare two different things separately:
     A. stored raw/blank/% correction -> cached final cell (arithmetic audit);
@@ -266,7 +266,7 @@ def load_project(path):
                      "Dixon's Q test for replicates. Change them in Calculation rules if wanted.")
     if (p.get('settings') or {}).get('replicate_rule') == 'lab_rsd':
         p = dict(p, settings=dict(p['settings'], replicate_rule='dixon'))
-        notes.append("Saved with the laboratory's RSD rule for replicates, which is not part of this version: "
+        notes.append("Saved with an RSD rule for replicates, which is not part of this version: "
                      "Dixon's Q test is used, so removed replicates can differ.")
     extra = dict(p.get('extra_fields', {}) or {})
     top = {f.name for f in fields(core.Project)}
@@ -297,7 +297,7 @@ def load_project(path):
 
 
 def final_report_rows(path):
-    """Read the final paired avg./stdev. layout observed in the laboratory's report XLS files.
+    """Read a final report XLS file with paired avg./stdev. columns.
 
     Only labelled units and element columns are accepted. Blank template cells
     are kept explicitly as 'unfilled', never converted to concentrations of zero.

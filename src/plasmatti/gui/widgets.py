@@ -412,7 +412,7 @@ def pick_history_run(parent, runs):
     return runs[listing.currentItem().data(Qt.UserRole)]
 
 def write_autosampler_file(path, rows, note=''):
-    """An autosampler file in the laboratory's layout (number, position, sample name), which Plasmatti
+    """An autosampler file with number, position and sample name, which Plasmatti
         reads back. rows: [(measurement, position, name)]; a position is written once. Returns the number of
         measurements left out because they have no position (measured by hand)."""
     import openpyxl
@@ -1161,7 +1161,9 @@ RULES_HELP = (
     '"Use the defaults" selects the default of every question. A saved project keeps the rules it was made with.\n\n'
     '## Good to know\n'
     'The preference order and the limit of every wavelength come from the built-in limit table. Wavelengths within '
-    '0.01 nm of a table entry count as the same line.\n'
+    '0.01 nm of a table entry count as the same line. The built-in values are examples, set for one PerkinElmer '
+    'Optima instrument: check them, or use your own limit table (a method table imported for a run, or your own '
+    'library file for every run; see docs/method_library.md in the repository).\n'
     'Every rule is written out with the numbers of this run in "Detailed explanations.docx" in the export.')
 
 
@@ -1169,7 +1171,7 @@ def rules_summary(settings):
     """One line for the Results page."""
     corr = {'two_point': 'calibration line', 'single_standard': 'one standard, chosen by the size of the reading',
             'candidates': 'one standard, asking when unclear'}.get(settings.correction_model, settings.correction_model)
-    rep = 'all replicates kept' if not settings.auto_filter else "Dixon's Q test"
+    rep = 'all replicates kept' if not settings.auto_filter else core.replicate_test_name(settings.replicate_rule)
     wav = 'wavelength by error in %' if settings.channel_score == 'percent' else 'wavelength by error in mg/L'
     if settings.relative_preference_tolerance != DEFAULT_RULES['relative_preference_tolerance']:
         wav += f' (margin {100 * settings.relative_preference_tolerance:g} %)'
@@ -1232,6 +1234,15 @@ RULE_DETAILS = {
         '(0.9677 − 0.8595) = 0.938 > 0.710, so 0.9677 is removed and the mean of the other four is 0.8629.\n'
         'The table values (Rorabacher, Analytical Chemistry 63 (1991) 139) mean that a normal replicate is removed by '
         'mistake in only about 5 cases out of 100.\n'
+        '## Grubbs\' test, 95 %\n'
+        '1. The mean x̄ and the standard deviation s of the replicates are calculated.\n'
+        '2. The replicate farthest from the mean is the suspect: G = |suspect − x̄| / s.\n'
+        '3. If G is larger than the 95 % value, that replicate is an outlier and is removed:\n'
+        f'    n = 4: {core.grubbs_critical(4):.3f}   5: {core.grubbs_critical(5):.3f}   6: {core.grubbs_critical(6):.3f}   '
+        f'7: {core.grubbs_critical(7):.3f}   8: {core.grubbs_critical(8):.3f}   10: {core.grubbs_critical(10):.3f}\n'
+        '4. As for Dixon\'s test: one test per result, only with 4 or more replicates, and only above the limit.\n'
+        'Grubbs\' test is the test recommended in place of Dixon\'s by the Analytical Methods Committee '
+        '(AMC Technical Brief 69, 2015); the values follow Grubbs, Technometrics 11 (1969) 1.\n'
         '## Keep all replicates\n'
         'No replicate is removed.\n'
         '## In both cases\n'
@@ -1318,6 +1329,10 @@ class RulesPanel(QWidget):
                 ('dixon', "Dixon's Q test (95 %), only for results at or above the limit",
                  'Default. The most extreme replicate is tested: its distance to the nearest replicate divided by the '
                  'spread of all replicates. If this is larger than the 95 % table value, that replicate is removed. '
+                 'One test per result.'),
+                ('grubbs', "Grubbs' test (95 %), only for results at or above the limit",
+                 'The replicate farthest from the mean is tested: its distance from the mean divided by the standard '
+                 'deviation of all replicates. If this is larger than the 95 % value, that replicate is removed. '
                  'One test per result.'),
                 ('off', 'Keep all replicates', 'No replicate is removed.')]),
             ('channel_score', 'How is the wavelength chosen?', [
@@ -1804,7 +1819,7 @@ class GroupStandardDialog(QDialog):
 
 
 class ReplicateExclusionDialog(QDialog):
-    """Exclude replicates of one sample result by hand, with a reason. The choice replaces Dixon's test for that
+    """Exclude replicates of one sample result by hand, with a reason. The choice replaces the outlier test for that
     result and is saved with the project and in its decision log."""
 
     def __init__(self, project, sequence, channel, title='', parent=None):
@@ -1819,7 +1834,7 @@ class ReplicateExclusionDialog(QDialog):
         v = QVBoxLayout(self)
         v.addWidget(QLabel(f'{title}\n{channel}' if title else channel))
         info = QLabel(f'Tick the replicates to exclude. At least {core.MIN_KEPT_REPLICATES} must remain. '
-                      "Your choice replaces Dixon's test for this result and is saved with the project, "
+                      "Your choice replaces the outlier test for this result and is saved with the project, "
                       'with the reason.')
         info.setWordWrap(True)
         v.addWidget(info)

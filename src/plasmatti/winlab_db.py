@@ -354,7 +354,7 @@ def read_instrument_session(path, key, precision='reported'):
     day: the samples (not the instrument's own calibration solutions), every replicate attempt in order,
     the instrument's mean, SD and %RSD, and Conc (Calib) for the double-dilution check. The values are the
     instrument's reported (rounded) numbers, exactly what the CSV export of the same day holds, so a database
-    import gives the same results as the CSV export (checked on every 2026 day of the lab's archive);
+    import gives the same results as the CSV export (checked on every day of 2026 in the tested database);
     precision='full' takes the stored numbers at full precision instead (not used by the program)."""
     def value(number, text):
         if precision != 'reported':

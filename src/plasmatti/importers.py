@@ -30,7 +30,7 @@ def load_files(paths: Sequence[str], autosampler_path: Optional[str] = None, det
     profile: how to read the export of another instrument (see parse_vendor_table), when it is not recognised."""
     return load_run_files(paths, autosampler_path=autosampler_path, details=details, session=session, names=names,
                           profile=profile)
-# Explicit adapters for file layouts observed in the laboratory's 2016--2026 archive.
+# Explicit adapters for the file layouts of WinLab32 sessions of 2016--2026.
 #
 # Raw records, summary exports, edited calculation workbooks and final reports
 # are different sources. In particular an edited AVG file is NEVER an implicit
@@ -261,8 +261,8 @@ def parse_crystal_csv(path):
 # library only: no Microsoft Access or database driver is needed). Checked against an independent
 # reader on every row of a 231 MB database (640 000 rows, 0 differences) and against the replicate
 # CSV exports of the same days (49 452 measurements, 0 differences in the values the CSV holds).
-# The weighing and dilution fields of the database are empty in this laboratory: the dissolution
-# file stays the source of the preparation values.
+# The weighing and dilution fields of the database can be empty (they were empty in the tested database): the
+# dissolution file stays the source of the preparation values.
 
 
 # --------------------------------------------------------------------------
@@ -303,7 +303,7 @@ def classify_pdf(path):
     ``'replicate'``: PerkinElmer per-replicate report (Seq. No., Sample ID, Conc (Sample));
     ``'summary'``: the mean-data (AVG+STDEV) printout; ``'other'``: readable text of
     something else; ``'unknown'``: unreadable, scanned or PyMuPDF missing.
-    Many laboratory files are named after the person or the date ("11102021 - analyst.pdf"),
+    Many files are named after the person or the date ("11102021 - analyst.pdf"),
     so the name alone would hide most replicate reports.
     """
     try:
@@ -645,7 +645,7 @@ def parse_average_workbook(path):
 # --------------------------------------------------------------------------
 
 def parse_autosampler(path):
-    """Read an autosampler CSV, or the laboratory's repeated Excel ordinal/position/name blocks.
+    """Read an autosampler CSV, or an Excel sheet with repeated ordinal/position/name blocks.
 
     CSV must have explicit position and sample_id/name headings. Never interpret
     the worksheet's first ordinal column as the actual A/S position.
@@ -701,7 +701,7 @@ def parse_autosampler(path):
 def _alias_regex(alias):
     """Token-bounded, separator-tolerant pattern for a documented alias.
 
-    ``SS-028228`` matches ``SS028228`` and ``ss 028228``; ``CMS-1`` does NOT
+    ``AB-012345`` matches ``AB012345`` and ``ab 012345``; ``CMS-1`` does NOT
     match ``CMS-10``; ``Multi 5`` does NOT match ``Multi 50``.
     """
     pieces = re.findall(r'[A-Za-z]+|\d+', alias)
@@ -727,11 +727,11 @@ STANDARD_LEVEL_RE = re.compile(r'(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:ppm|mg\s*/\s*
 
 
 def standard_scope(name, library=None):
-    """Resolve only explicit element names or archive-documented standard codes."""
+    """Resolve only explicit element names or the standard groups of the method library."""
     m = STANDARD_LEVEL_RE.search(name)
     prefix = name[:m.start()].strip() if m else name
     # 'K 1 ppm' explicitly names the K-specific preparation, not all constituents
-    # of the SS stock from which the solution may have been prepared.
+    # of the multi-element stock from which the solution may have been prepared.
     direct = re.fullmatch(r'([A-Z][a-z]?)(?:\s*\+\s*[A-Z][a-z]?)*', prefix)
     if direct:
         return ','.join(re.findall(r'[A-Z][a-z]?', prefix)), {}, 'explicit sample label'
@@ -742,7 +742,7 @@ def standard_scope(name, library=None):
     candidates = standard_group_matches(prefix, lib)
     if len(candidates) == 1:
         rec = candidates[0]
-        return ','.join(rec['elements']), dict(rec.get('nominal_multipliers', {})), rec.get('source', 'archive standard table')
+        return ','.join(rec['elements']), dict(rec.get('nominal_multipliers', {})), rec.get('source', 'standard group of the method library')
     if len(candidates) > 1:
         return '?', {}, 'Label matches more than one documented standard group: ' + ', '.join(c['name'] for c in candidates)
     return '?', {}, 'Unrecognized standard composition; enter its verified composition.'

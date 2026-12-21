@@ -1,5 +1,5 @@
-"""Blocks of samples with their own blanks, and the same sample measured at more than one dilution
-(agreed with the laboratory, 2 December 2026). Invented data only."""
+"""Blocks of samples with their own blanks, and the same sample measured at more than one dilution.
+Invented data only."""
 import importlib.util
 import sys
 import unittest
@@ -34,7 +34,7 @@ class DilutionMark(unittest.TestCase):
         self.assertEqual(P.dilution_mark('Wash 1 1:10'), ('Wash 1', 10.0))
         self.assertEqual(P.dilution_mark('A (10x)'), ('A', 10.0))
         self.assertEqual(P.dilution_mark('Run 2 x5'), ('Run 2', 5.0))
-        for name in ('K382', 'MgCl2 1:2 HNO3+H2O2', '100x', 'Sample 1x', 'Smelt 15 + H2O2', 'SS028228 (Ca) 20 ppm'):
+        for name in ('K382', 'MgCl2 1:2 HNO3+H2O2', '100x', 'Sample 1x', 'Smelt 15 + H2O2', 'AB012345 (Ca) 20 ppm'):
             self.assertIsNone(P.dilution_mark(name)[1], name)
 
     def test_suggestion_and_blank_names(self):
@@ -137,17 +137,6 @@ class DilutionChoice(unittest.TestCase):
     def test_marked_names_with_the_same_dilution_are_left_alone(self):
         rs = [result(1, 'Soil 4 10x', 'Ca', 10.0, 1), result(2, 'Soil 4 20x', 'Ca', 11.0, 1)]
         self.assertEqual(P.dilution_groups(rs), {})       # dilutions not entered yet: nothing is chosen
-
-
-class Method(unittest.TestCase):
-    def test_ca_k_method_uses_the_master_limits(self):
-        lib = P.load_library()
-        m = next(x for x in lib['methods'] if x['label'] == 'Ca+K')
-        master = next(x for x in lib['methods'] if x['id'] == lib['master_id'])
-        ref = {c['channel']: (c['preference_order'], c['dl_mg_l']) for c in master['channels']}
-        self.assertEqual(sorted({c['channel'].split()[0] for c in m['channels']}), ['Ca', 'K'])
-        for c in m['channels']:
-            self.assertEqual((c['preference_order'], c['dl_mg_l']), ref[c['channel']])
 
 
 if __name__ == '__main__':

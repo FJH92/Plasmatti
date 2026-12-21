@@ -232,10 +232,10 @@ class RunSettings:
     project: str = ''
     requester: str = ''
     method: str = ''
-    rsd_limit: float = 3.0      # not used: kept so that project files of the laboratory version still open
+    rsd_limit: float = 3.0      # not used: kept so that project files of earlier versions still open
     relative_preference_tolerance: float = 0.10
     high_standard_boundary_fraction: float = 0.50
-    # True = outlying replicates are tested (Dixon's Q test, at most one per result); False = all are kept
+    # True = outlying replicates are tested (Dixon's Q test or Grubbs' test, at most one per result); False = all are kept
     auto_filter: bool = True
     # Preserve higher-precision exported mean/SD when no replicate was removed.
     statistics_basis: str = 'instrument_when_unfiltered'
@@ -251,19 +251,20 @@ class RunSettings:
     sample_type_source: str = ''
     # Solids: 'as_weighed' (default) or 'dry' (uses measured moisture).
     reporting_basis: str = 'as_weighed'
-    # Defaults agreed with the laboratory (19 Oct 2026); the alternatives stay selectable.
+    # Defaults; the alternatives stay selectable.
     # 'two_point': calibration line through the blank (0), the low and the high standard (default):
     #              below the low standard the line through zero, above it the line through both standards.
-    # 'single_standard': the laboratory's earlier rule: one standard, the low one if the raw mean is at
+    # 'single_standard': one standard, chosen by the size of the reading: the low one if the raw mean is at
     #                    most the switch point (high level x high_standard_boundary_fraction), else the high one.
     correction_model: str = 'two_point'
-    # 'dixon': Dixon's Q test at 95 %, one suspect value, only for results at or above the limit (the only rule).
+    # 'dixon': Dixon's Q test at 95 %; 'grubbs': Grubbs' test at 95 % (two-sided). Either tests one suspect value,
+    # only for results at or above the limit.
     replicate_rule: str = 'dixon'
     # 'percent': wavelength score = mean |S - L| / L x 100 (default); 'mg_l': mean |S - L| in mg/L (earlier).
     channel_score: str = 'percent'
     # Reporting unit; '' = mg/L for liquids, mg/kg for solids.
     report_unit: str = ''
-    # 'master': preference and limits from the master table (zz1) for every run (default);
+    # 'master': preference and limits from the limit table of the library for every run (default);
     # 'method_table': the run's own method table from the library (earlier behaviour).
     method_source: str = 'master'
 
@@ -309,7 +310,7 @@ class Result:
     source: str = ''
     category: str = ''
     # Solids only: solution concentration in the measured digest (mg/L,
-    # including the additional dilution) as shown in the laboratory's mg/L report block.
+    # including the additional dilution), shown in the mg/L block of the report.
     solution_value: Optional[float] = None
     solution_sd: Optional[float] = None
     solution_limit: Optional[float] = None
@@ -495,10 +496,10 @@ def exclude_replicates(project, sequence, channel, replicates, reason, time=None
 def filter_replicates(reading: Reading, rsd_limit: Optional[float] = None, enabled: bool = True,
                       use_instrument_statistics: bool = True, rule: str = 'dixon', excluded: Sequence[int] = ()
                       ) -> Tuple[List[float], List[int], List[int], float, float]:
-    """Dixon's Q test (95 %) on the most extreme replicate, with 4 or more replicates; at least 3 are always kept.
-    Replicates that the analyst excluded (numbers from 1 in `excluded`) are removed instead, and then no Dixon test
-    is made: the analyst's decision replaces the test for this result.
-    rsd_limit and rule are not used (the laboratory's RSD rule is not part of this version).
+    """The outlier test of `rule` on the most extreme replicate (Dixon's Q test or Grubbs' test, both at 95 %), with
+    4 or more replicates; at least 3 are always kept. Replicates that the analyst excluded (numbers from 1 in
+    `excluded`) are removed instead, and then no test is made: the analyst's decision replaces the test for this
+    result. rsd_limit is not used.
     The original export remains intact.
     """
     if reading.instrument_error:
@@ -530,8 +531,8 @@ def filter_replicates(reading: Reading, rsd_limit: Optional[float] = None, enabl
         keep = [i for i in keep if i + 1 not in excluded]
         current = percent_rsd([values[i] for i in keep])
     elif enabled and len(values) >= 4:
-        # At least 3 replicates are always kept: with 3, no Dixon removal.
-        idx, _, _, _ = dixon_test(values)
+        # At least 3 replicates are always kept: with 3, no removal.
+        idx, _, _, _ = grubbs_test(values) if rule == 'grubbs' else dixon_test(values)
         if idx is not None:
             keep.remove(idx)
             current = percent_rsd([values[i] for i in keep])
@@ -701,7 +702,7 @@ def _has_value(r) -> bool:
 def _blank_check(project: Project, element: str, channel: str, sample_min: int, sample_max: int,
                  book: Dict[Tuple[int, str], Reading], side: str) -> Optional[Dict[str, Any]]:
     """Whether the standards on one side of the samples should be corrected with the standard blank of the
-    other side (agreed with the laboratory, 29 October 2026).
+    other side.
 
     Used only when, on this side, a standard reads no more than its own standard blank. The raw readings of
     the lowest and highest standard on this side give a straight line; where it meets zero concentration is
@@ -894,7 +895,14 @@ SOLID_UNITS = {'mg/kg': 1.0, 'mg/100 g': 0.1, 'g/kg': 0.001, '% (w/w)': 0.0001, 
 LIQUID_UNITS = {'mg/L': 1.0, 'µg/L': 1000.0, 'g/L': 0.001}
 CORRECTION_MODELS = {'two_point': 'Calibration line through the blank, the low and the high standard',
                      'single_standard': 'One standard, chosen by the size of the reading'}
-REPLICATE_RULES = {'dixon': "Dixon's Q test (95 %), only at or above the limit"}
+REPLICATE_RULES = {'dixon': "Dixon's Q test (95 %), only at or above the limit",
+                   'grubbs': "Grubbs' test (95 %), only at or above the limit"}
+REPLICATE_TEST_NAMES = {'dixon': "Dixon's Q test", 'grubbs': "Grubbs' test"}
+
+
+def replicate_test_name(rule):
+    """The name of the outlier test of a replicate rule, for notes and reports."""
+    return REPLICATE_TEST_NAMES.get(rule, "the outlier test")
 CHANNEL_SCORES = {'percent': 'Average error of the standards in %', 'mg_l': 'Average error of the standards in mg/L'}
 METHOD_SOURCES = {'master': 'Built-in limit table, for every run', 'method_table': "The run's own method table"}
 MASTER_NAME = 'Built-in limit table'
@@ -958,6 +966,90 @@ def dixon_test(values):
     else:
         q, idx, side = q_low, order[0], 'smallest'
     return (idx if q > crit else None), q, crit, side
+
+
+def _betacf(a, b, x):
+    """Continued fraction of the incomplete beta function (modified Lentz)."""
+    tiny = 1e-300
+    qab, qap, qam = a + b, a + 1.0, a - 1.0
+    c, d = 1.0, 1.0 - qab * x / qap
+    d = 1.0 / (d if abs(d) > tiny else tiny)
+    h = d
+    for m in range(1, 300):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        d = 1.0 / (d if abs(d) > tiny else tiny)
+        c = 1.0 + aa / c
+        c = c if abs(c) > tiny else tiny
+        h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa * d
+        d = 1.0 / (d if abs(d) > tiny else tiny)
+        c = 1.0 + aa / c
+        c = c if abs(c) > tiny else tiny
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < 1e-15:
+            break
+    return h
+
+
+def _betai(a, b, x):
+    """Regularized incomplete beta function I_x(a, b)."""
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log1p(-x))
+    if x < (a + 1.0) / (a + b + 2.0):
+        return front * _betacf(a, b, x) / a
+    return 1.0 - front * _betacf(b, a, 1.0 - x) / b
+
+
+def t_upper_quantile(p, df):
+    """The value t with P(T > t) = p for Student's t with df degrees of freedom (0 < p < 0.5), by bisection."""
+    tail = lambda t: 0.5 * _betai(df / 2.0, 0.5, df / (df + t * t))
+    lo, hi = 0.0, 1.0
+    while tail(hi) > p:
+        hi *= 2.0
+    for _ in range(200):
+        mid = (lo + hi) / 2.0
+        if tail(mid) > p:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2.0
+
+
+def grubbs_critical(n, alpha=0.05):
+    """Two-sided critical value of Grubbs' test (Grubbs, Technometrics 11 (1969) 1-21):
+    G_crit = (n - 1) / sqrt(n) × sqrt(t² / (n - 2 + t²)), with t the upper alpha / (2n) point of Student's t with
+    n - 2 degrees of freedom."""
+    if n < 3:
+        return None
+    t = t_upper_quantile(alpha / (2.0 * n), n - 2)
+    return (n - 1) / math.sqrt(n) * math.sqrt(t * t / (n - 2 + t * t))
+
+
+def grubbs_test(values):
+    """One two-sided Grubbs test (95 %) on the replicate farthest from the mean: G = |x - mean| / s, with s the
+    sample standard deviation. Returns (index or None, G, G_crit, side)."""
+    n = len(values)
+    crit = grubbs_critical(n) if n <= 30 else None     # used with 3 to 30 replicates
+    if crit is None:
+        return None, None, None, ''
+    m = sum(values) / n
+    s = math.sqrt(sum((v - m) ** 2 for v in values) / (n - 1))
+    if not s > 0:
+        return None, 0.0, crit, ''
+    order = sorted(range(n), key=lambda i: (values[i], i))
+    g_low, g_high = (m - values[order[0]]) / s, (values[order[-1]] - m) / s
+    if g_high >= g_low:
+        g, idx, side = g_high, order[-1], 'largest'
+    else:
+        g, idx, side = g_low, order[0], 'smallest'
+    return (idx if g > crit else None), g, crit, side
 
 
 STANDARD_CHECK_TOLERANCE = 0.10      # a standard reading more than 10 % off its nominal value is reported
@@ -1291,9 +1383,10 @@ def _correct_sample(reading: Reading, project: Project, book: Dict[Tuple[int, st
     if manual:
         reason = (assn.replicate_exclusions.get(reading.channel) or {}).get('reason', '')
         notes.append('Excluded by the analyst: replicate ' + ', '.join(map(str, removed)) + (f' ({reason})' if reason else '')
-                     + "; Dixon's Q test is not used for this result.")
+                     + f'; {replicate_test_name(project.settings.replicate_rule)} is not used for this result.')
     elif removed:
-        notes.append("Dixon's Q test (95 %) removed replicate " + ', '.join(map(str, removed)) + '.')
+        notes.append(f'{replicate_test_name(project.settings.replicate_rule)} (95 %) removed replicate '
+                     + ', '.join(map(str, removed)) + '.')
     raw = reading.raw_mean if summary_basis and not removed else mean(kept)
     sd = reading.raw_sd if summary_basis and not removed else (stdev(kept) if len(kept) > 1 else reading.raw_sd)
     if summary_basis and not removed and reading.instrument_mean is not None and reading.replicates:
@@ -1423,7 +1516,7 @@ def _correct_sample(reading: Reading, project: Project, book: Dict[Tuple[int, st
     threshold = project.settings.high_standard_boundary_fraction * high
     override = assn.standard_overrides.get(reading.element, '')
     if project.settings.correction_model == 'single_standard':
-        # The laboratory's rule: decided on the raw mean (as measured), not on a corrected value.
+        # Decided on the raw mean (as measured), not on a corrected value, which itself depends on the standard chosen.
         if override in ('low', 'high'):
             level = low if override == 'low' else high
             notes.append(f'Manual {override}-standard choice by the analyst.')
@@ -1485,7 +1578,7 @@ def analyze(project: Project) -> Analysis:
         raise ValueError('Unknown reporting basis.')
     if project.settings.correction_model not in ('two_point', 'single_standard', 'candidates'):
         raise ValueError('Unknown standard correction model.')
-    if project.settings.replicate_rule != 'dixon':
+    if project.settings.replicate_rule not in REPLICATE_RULES:
         raise ValueError('Unknown replicate rule.')
     if project.settings.channel_score not in ('percent', 'mg_l'):
         raise ValueError('Unknown wavelength score.')
@@ -1569,17 +1662,18 @@ def analyze(project: Project) -> Analysis:
             if limit is not None and not (solid and project.settings.limit_policy == 'sample_specific'):
                 if project.settings.dilution_limit_policy == 'scale_with_dilution':
                     limit *= assn.dilution
-            # Dixon's Q test is used only for results at or above the limit: decided on the result
+            # The outlier test is used only for results at or above the limit: decided on the result
             # WITHOUT removal (near zero a high scatter is normal and removal would mean nothing).
             # Without a limit it cannot be shown that the result is above it, so nothing is removed (V10).
-            if project.settings.replicate_rule == 'dixon' and d['removed'] and not excluded_replicates(assn, ch):
+            if project.settings.replicate_rule in REPLICATE_RULES and d['removed'] and not excluded_replicates(assn, ch):
                 d0 = _correct_sample(r, project, book, first, last, ctx, allow_removal=False)
+                test = replicate_test_name(project.settings.replicate_rule)
                 if limit is None:
                     d = d0
-                    d['notes'].append("No limit for this wavelength: Dixon's Q test not applied; all replicates kept.")
+                    d['notes'].append(f'No limit for this wavelength: {test} not applied; all replicates kept.')
                 elif d0['mean'] * mult < limit:
                     d = d0
-                    d['notes'].append("Below the limit: Dixon's Q test not applied; all replicates kept.")
+                    d['notes'].append(f'Below the limit: {test} not applied; all replicates kept.')
             cand = {k: d.get(k) for k in ('low_candidate', 'high_candidate', 'threshold')}
             avg_corr, sd_corr = d['mean'], d['sd']
             blank, factor, level = d['blank'], d['factor'], d['level']
@@ -1678,7 +1772,7 @@ def analyze(project: Project) -> Analysis:
     return analysis
 
 
-# The same sample measured at more than one dilution (agreed with the laboratory, 2 December 2026).
+# The same sample measured at more than one dilution.
 DILUTION_AGREEMENT = 0.10     # two dilutions inside the range "agree" when they differ by at most 10 %
 
 
@@ -1704,8 +1798,8 @@ def dilution_groups(results) -> Dict[str, List[int]]:
 
 def _dilution_choice(analysis, ctx):
     """For each element, the result reported for a sample measured at more than one dilution:
-    1. a result inside the calibration range and above the limit; of two such results the least diluted
-       (the laboratory's choice). The two are compared: when they differ by more than 10 %, the result
+    1. a result inside the calibration range and above the limit; of two such results the least diluted.
+       The two are compared: when they differ by more than 10 %, the result
        needs attention (a sign of a matrix effect);
     2. otherwise, when all are above the highest standard, the one whose reading is nearest the highest
        standard (the smallest extrapolation; marked above the range);
@@ -1801,7 +1895,7 @@ def _dilution_choice(analysis, ctx):
                                            f'{max(compared, key=lambda x: x[1])[2]} %).')
 
 
-# Another wavelength for a sample without a value on the chosen one (agreed with the laboratory, 23 October 2026).
+# Another wavelength for a sample without a value on the chosen one.
 FALLBACK_MIN_SAMPLES = 5      # samples above the limit, inside the range and without high scatter on both wavelengths
 FALLBACK_TOLERANCE = 0.10     # median ratio within 0.90-1.10, and "agree" means within 10 %
 FALLBACK_SHARE = 0.75         # at least 75 % of the compared samples agree
@@ -1905,7 +1999,7 @@ def _wavelength_fallback(project, analysis, samples, compute, book):
 
 
 def _solution_block(avg_corr, sd_corr, dilution, cfg, dilution_limit_policy):
-    """Digest-solution mg/L values for a solid sample (the laboratory's mg/L report block).
+    """Digest-solution mg/L values for a solid sample (the mg/L block of the report).
 
     Same censoring rule as a liquid result: compared with the channel's mg/L
     limit, scaled by the additional dilution when that policy is selected.

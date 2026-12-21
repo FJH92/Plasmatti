@@ -11,7 +11,7 @@ from . import cli
 
 # Start
 
-CLI_COMMANDS = ('analyze', 'history', 'methods')
+CLI_COMMANDS = ('analyze', 'history', 'methods', 'library')
 
 
 def main(argv=None):

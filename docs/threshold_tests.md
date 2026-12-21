@@ -1,10 +1,10 @@
-# Thresholds of Plasmatti tested on the laboratory archive
+# Thresholds of Plasmatti tested on archived instrument runs
 
-These tests support the thresholds of the calculation rules (article, Table 3 and Section 2.3). They were run on the laboratory's own instrument runs, which are not part of the repository; the tables give counts and percentages only.
+These tests support the thresholds of the calculation rules (article, Table 3 and Section 2.3). They were run on archived instrument runs, which are not part of the repository; the tables give counts and percentages only.
 
 ## Part 1. Wavelength rules
 
-Data: the laboratory's PerkinElmer Optima runs that Plasmatti processes without questions: 27 distinct runs (24 from the archive folders, 3 found only in the instrument database). Runs found in both, or twice in the archive, are counted once. Every sample was calculated on every wavelength that has a score (Plasmatti 1.0.0, general version; the program's results were not changed for this test).
+Data: archived PerkinElmer Optima runs that Plasmatti processes without questions: 27 distinct runs (24 from the archive folders, 3 found only in the instrument database). Runs found in both, or twice in the archive, are counted once. Every sample was calculated on every wavelength that has a score (Plasmatti 1.0.0, general version; the program's results were not changed for this test).
 
 ### 1. Margin for keeping the preferred wavelength (default 10 %)
 

@@ -299,9 +299,22 @@ def _calc_formulas(doc, st, solid, dry, unit):
                   [1700] + [700] * len(core.DIXON_Q95), size=17)
         doc.para('The test is used only when the result without removal is at or above the limit. Results below the limit '
                  'keep all replicates (removing one there would not change the reported "<limit").')
+    elif rule == 'grubbs':
+        doc.lead("Outlying replicates: Grubbs' test at 95 % confidence, two-sided. Only the replicate farthest from the mean "
+                 '(the smallest or the largest) is tested, once:')
+        doc.math(_mr('G') + _mt(' = ') + _mf(_md(_mv('x', 'suspect') + _mt(' − ') + x_bar, '|', '|'), _mr('s')),
+                 'the replicate is removed if G > G_crit')
+        ns = list(range(4, 11))
+        doc.table([['Replicates n'] + [str(k) for k in ns],
+                   ['G_crit (95 %)'] + [f'{core.grubbs_critical(k):.3f}' for k in ns]],
+                  [1700] + [700] * len(ns), size=17)
+        doc.para('G_crit = (n − 1)/√n × √(t² / (n − 2 + t²)), where t is the upper 0.05/(2n) point of Student\'s t with '
+                 'n − 2 degrees of freedom (Grubbs, Technometrics 11 (1969) 1–21). The test is used only when the result '
+                 'without removal is at or above the limit. Results below the limit keep all replicates.')
+    if st.auto_filter and rule in core.REPLICATE_RULES:
         doc.para('The analyst can instead exclude replicates of a sample by hand, with a reason (at least three remain). '
-                 "For that result Dixon's test is not used; the exclusion and its reason are shown with the result and "
-                 'saved in the project.')
+                 f'For that result {core.replicate_test_name(rule)} is not used; the exclusion and its reason are shown '
+                 'with the result and saved in the project.')
     doc.para("If no replicate was removed, the instrument's own mean and SD are used (they carry more digits than the "
              'exported replicates); otherwise x̄ and s are recalculated from the kept replicates.')
 
@@ -499,7 +512,7 @@ def write_calculation_docx(project, analysis, path):
     doc.table(overview, [5000, 1600], size=18, align=['left', 'right'])
     doc.para([_dx_run('Second calculation: ', bold=True),
               'every number in this report was calculated again from the instrument values with a separate '
-              'implementation of the formulas (Dixon test, interpolation, blank subtraction, correction with the '
+              'implementation of the formulas (outlier test, interpolation, blank subtraction, correction with the '
               'standards, conversion) and compared with the program\'s results. The choice of readings for each '
               'sample (which blanks, standards and drift readings bracket it) and the drift-solution factor are '
               f'taken from the program. Differences found: {len(checks)}.'])

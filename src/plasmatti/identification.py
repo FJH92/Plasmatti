@@ -234,7 +234,7 @@ def classify_label(label, lib=None):
         tail = re.sub(r'\s+', ' ', re.sub(r'[(),;]', ' ', low)).strip()
         if re.search(r'\bsamples?\s*(?:and|&|\+|/)?\s*(?:std\.?|standards?)\s*(?:\d+)?$', tail):
             # "HNO3 1.5% samples, std": the acid after the samples, used for the samples and
-            # for the standards after them (the laboratory's naming since March 2026).
+            # for the standards after them.
             return 'Both blanks', None, '?', {}, 'Explicit acid-for-samples-and-standards label'
         if re.search(r'\bsamples?\s*(?:blank\s*)?(?:\d+|before|after)?\s*$', tail):
             return 'Sample blank', None, '?', {}, 'Explicit acid-for-samples label'
@@ -730,7 +730,7 @@ BETWEEN_BLOCKS_SOURCE = ('Acid between two blocks of samples: not used (each blo
 
 def where_measured(assignments, sequence) -> str:
     """How a measurement is named in messages: the instrument's sequence number and the autosampler position,
-    which is on the laboratory's autosampler sheet ("measurement 15, position 43")."""
+    which is on the autosampler sheet ("measurement 15, position 43")."""
     a = assignments.get(sequence) if hasattr(assignments, 'get') else None
     pos = getattr(a, 'position', None)
     return f'measurement {sequence}, position {pos}' if pos is not None else f'measurement {sequence}'
@@ -738,8 +738,8 @@ def where_measured(assignments, sequence) -> str:
 
 def sample_blocks(assignments):
     """The blocks of samples of a session, in order: the samples between a sample blank and the next sample
-    blank. Each block is corrected with these two blanks (the laboratory's rule, 2 December 2026: always the
-    blanks immediately before and after the samples). A rinse or a check solution inside a block does not
+    blank. Each block is corrected with these two blanks, the blanks measured immediately before and after its
+    samples, which are closest to them in time. A rinse or a check solution inside a block does not
     split it. Returns [{'before': seq, 'after': seq, 'samples': [seq, seq]}]."""
     blanks = sorted(a.sequence for a in assignments.values() if a.role in ('Sample blank', 'Both blanks'))
     samples = sorted(a.sequence for a in assignments.values() if a.role == 'Sample')
@@ -755,7 +755,7 @@ def _final_acid_after_standards(project, last, state):
     """An acid named as a sample blank at the very end, after the standards that follow the
     samples, is not used when a blank already stands between the last sample and those
     standards (e.g. "HNO3 1.5% samples std" just after the samples). The blank closest to the
-    samples is the sample blank; the last acid of the session is not used (laboratory operator, October 2026)."""
+    samples is the sample blank; the last acid of the session is not used."""
     stds = [a.sequence for a in project.assignments.values() if a.role == 'Standard' and a.sequence > last]
     if not stds:
         return
@@ -771,7 +771,7 @@ def _final_acid_after_standards(project, last, state):
 
 
 def _acid_sample_blanks(project, acids, first, last, state):
-    """The laboratory's rule when no measurement is labelled as a blank (laboratory operator, October 2026):
+    """When no measurement is labelled as a blank:
     the sample blank is the acid (HNO3 1.5 %) measured just before the first sample and the
     acid measured just after the last sample. The acid after the samples also serves as the
     standard blank of the standards that follow it. An acid between the samples is a rinse

@@ -30,8 +30,8 @@ Plasmatti carries out these steps through a guided wizard that needs no programm
 * fill in dilutions, masses, and final volumes from sample names or the dissolution file, with their source
 * correct for drift for each sample by interpolating the blank and the standards measured before and after the samples
 * choose the emission line and view from the standards and a built-in limit table
-* treat outlying replicates with Dixon's Q test (95 %), applied once and only to results at or above the limit
-* exclude replicates of a sample by hand, with a reason saved in the project (this replaces Dixon's test for that result)
+* treat outlying replicates with Dixon's Q test or Grubbs' test (both 95 %), applied once and only to results at or above the limit
+* exclude replicates of a sample by hand, with a reason saved in the project (this replaces the outlier test for that result)
 * calculate results on another emission line when the chosen one has no value, if the two lines agree
 * report liquids in mg/L and solids in mg/kg, optionally on a dry basis
 * compare each result with its reporting limit (LOQ) and mark results above the highest standard or corrected with a deviating standard
@@ -39,7 +39,7 @@ Plasmatti carries out these steps through a guided wizard that needs no programm
 * export a review workbook, a report workbook, a Word report with every rule and calculation, a detailed calculations workbook, and a project file
 * calculate every reported result a second time during export, with a separate implementation of the formulas, and compare it with the program's result
 * reopen and recalculate saved projects, for example when masses or dilutions are corrected
-* use your own method table instead of the built-in limit table
+* use your own limit table instead of the built-in one, for one run or for every run (the built-in values are examples; see `docs/method_library.md`)
 * run from the command line without PySide6
 * create a standalone Windows executable
 * load two built-in synthetic demonstration sessions (liquid and solid)
@@ -50,7 +50,8 @@ Plasmatti carries out these steps through a guided wizard that needs no programm
 * `src/plasmatti/data/` – the built-in limit table, the logo, and the demonstration sessions
 * `tools/make_vendor_demos.py` – writes the invented demonstration exports of other instruments
 * `docs/project_file.md` – description of the project file, field by field
-* `docs/threshold_tests.md` – the thresholds of the calculation rules tested on the laboratory's runs
+* `docs/threshold_tests.md` – the thresholds of the calculation rules tested on archived instrument runs
+* `docs/method_library.md` – the built-in limit table (example values) and how to use your own
 * `docs/comparison_table.md` – what other ICP-OES programs do after the measurement, with sources
 * `tests/` – automatic tests
 * `sample_data/` – the demonstration sessions as files: liquid, solid, and in the export layouts of other instruments (the same files are in `src/plasmatti/data`)
@@ -116,7 +117,7 @@ For example, to process the built-in liquid demonstration session and save the o
 plasmatti analyze --demo --output results --save-project
 ```
 
-The other commands are `history` (list the run folders in a ZIP file or directory) and `methods` (list the bundled method tables).
+The other commands are `history` (list the run folders in a ZIP file or directory), `methods` (list the method tables of the library in use) and `library` (show which library is used, or make your own from a limit table with `library --make FILE`; see `docs/method_library.md`).
 
 ## Using Plasmatti from Python
 
@@ -221,7 +222,7 @@ In the desktop wizard, one session (one instrument run with its blanks, standard
 
 Each export creates a new folder containing:
 
-* `ICP results - review.xlsx` – a colored workbook with remarks for checking the results in the laboratory
+* `ICP results - review.xlsx` – a colored workbook with remarks for checking the results
 * `ICP results - report.xlsx` – a black-and-white report for the researcher
 * `Detailed explanations.docx` – a Word report that explains every rule with its formula and works out the results with the numbers of the session
 * `Detailed calculations.xlsx` – every replicate, blank, standard, and decision
@@ -247,7 +248,7 @@ Plasmatti reads the CSV, TXT, Excel or Excel 2003 XML (SpreadsheetML) export of 
 * **Concentrations in the solid.** Units such as `%`, `wt%`, `mg/kg` or `µg/g` mean that the instrument was calibrated with solid reference materials. The sample type is then *Solid, calibrated with solid standards*: the results are in mg/kg (1 % = 10,000 mg/kg; ppm in such a file is mg/kg), only the dilution is applied, and no mass or volume is used.
 * **Replicates in the name.** Rows named `name - 1`, `name - 2`, `name - 3` (as in Teledyne Leeman Prodigy exports) are joined into one measurement with these replicates. The column dialog has a tick box to keep them apart.
 * **Standards.** When the export gives the standards' nominal concentrations, those solutions are the standards, with these concentrations for each element; a later repeat with the same name gets the same values. A solution whose name only looks like a standard becomes a question.
-* **Means only.** When the export gives only the mean and standard deviation of each measurement, the replicate rules (such as Dixon's Q test) cannot be applied, and each result says so. A Qtegra export gives the runs only if `ExtCal.Concentration` is exported; for the calibration blank it gives one run only, so its mean is used. Measurements without any value (empty or `N/A`) are not imported, and the import notes name them.
+* **Means only.** When the export gives only the mean and standard deviation of each measurement, the replicate rules (Dixon's or Grubbs' test) cannot be applied, and each result says so. A Qtegra export gives the runs only if `ExtCal.Concentration` is exported; for the calibration blank it gives one run only, so its mean is used. Measurements without any value (empty or `N/A`) are not imported, and the import notes name them.
 * **Run design.** Standards can be measured before, between and after the samples: each sample is corrected with the standards nearest before and after it, and the samples after the last standards with those standards alone (no drift correction is then possible, and the result says so). One standard level is enough (a line through the blank and that standard), and so is one blank for the whole run (its reading is subtracted without interpolation). An element that no standard contains is not calculated, and the result says why. PerkinElmer runs keep the design checked with the laboratory's archive: standards before and after the samples.
 * **Drift solution.** A run without standards of an element (for example a Teledyne Leeman run calibrated in the instrument, whose export gives no standard concentrations) can be corrected with a drift solution: a solution of unknown, constant concentration measured again through the run. Solutions named `DRIFT` get this role; any solution can be given it in the Identification window. The instrument's own calibration is kept; each sample and blank is multiplied by the first drift reading divided by the drift reading at its position (interpolated by position between the drift readings around it), and then the blank is subtracted (Murray, Miller & Kryc 2000, ODP Technical Note 29). A drift reading that is not clearly measured (not above zero, or replicate RSD above 10 %) is not used. When no standard can choose between the wavelengths of an element, the preference order is used, or the first wavelength by name when there is none.
 * **No limit table.** When none of the measured lines is in the built-in limit table, the results are calculated without reporting limits, and each element uses its line with the best standard agreement. A limits file can be imported with the Method button.
@@ -281,7 +282,7 @@ sequence,position,sample_id,channel,rep1,rep2,rep3
 
 ## Development
 
-Plasmatti was developed in the High-Temperature Processes and Materials Group at Åbo Akademi University, Turku, Finland, using ten years (2016–2026) of ICP-OES sessions of the laboratory.
+Plasmatti was developed in the High-Temperature Processes and Materials Group at Åbo Akademi University, Turku, Finland, and tested on ten years (2016–2026) of archived ICP-OES sessions.
 
 ## Status
 

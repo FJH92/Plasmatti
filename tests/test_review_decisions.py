@@ -159,8 +159,8 @@ class SolidCalibratedLimitRow(unittest.TestCase):
         self.assertEqual(limit_row[col], project.channels[ch].dl_mg_kg)
 
 
-class NoLaboratoryRsdRule(unittest.TestCase):
-    """The laboratory's 3 % RSD rule and the 3 % high-scatter flag are not part of the general version."""
+class NoRsdRule(unittest.TestCase):
+    """A 3 % RSD rule for replicates and a 3 % high-scatter flag are not part of this version."""
 
     def test_scatter_without_an_outlier_keeps_every_replicate(self):
         reading = P.Reading(sequence=1, position=1, sample_id='x', channel='K 766.490 radial',

@@ -13,10 +13,9 @@ autosampler file gives the names.
 What to look for (try changing the options in step 4 "Calculation rules" and compare):
 - Mineral water (Ca 9.80) and Spring water (Ca 10.25) lie on both sides of 10 mg/L, the switch point
   of "One standard": with that option their Ca results jump, with the calibration line they do not.
-- River water, Fe: one replicate reads 12 % high. Every rule removes it.
-- Lake water, K: normal scatter (RSD about 3.6 %). Dixon's Q keeps all replicates and marks the
-  result "high scatter"; the RSD rule removes two replicates until the RSD is below 3 %, and the
-  result drops from 1.35 to 1.32 mg/L although nothing was wrong.
+- River water, Fe: one replicate reads 12 % high. Dixon's Q test and Grubbs' test both remove it.
+- Lake water, K: normal scatter (RSD about 3.6 %). Both tests keep every replicate (1.35 mg/L):
+  scatter alone is not an outlier.
 - Mg: the preferred wavelength reads the low standard 9 % high. "Smallest error in %" chooses the
   second wavelength; "in mg/L" keeps the preferred one.
 - Zn: the preferred wavelength reads 8 % high, so the second choice is used.

@@ -28,13 +28,16 @@ from . import workbooks
 
 def build_parser():
     """The argument parser of the command line: the commands history, methods and analyze."""
-    parser = argparse.ArgumentParser(description=f'Plasmatti {core.APP_VERSION} - one-run ICP-OES post-processing; historical rules are explicit.')
+    parser = argparse.ArgumentParser(description=f'Plasmatti {core.APP_VERSION} - one-run ICP-OES post-processing.')
     sub = parser.add_subparsers(dest='command', required=True)
     p = sub.add_parser('history', help='List distinct run folders in ZIP or directory')
     p.add_argument('archive')
     p.add_argument('--contains', default='')
-    p = sub.add_parser('methods', help='List bundled method snapshots')
+    p = sub.add_parser('methods', help='List the methods of the library in use')
     p.add_argument('--contains', default='')
+    p = sub.add_parser('library', help="Show which method library is used, or make the laboratory's own from a limit table")
+    p.add_argument('--make', metavar='TABLE', help='Limit table (XLS, XLSX or CSV) from which the own library file is made')
+    p.add_argument('--out', help='Where to write the library file (default: the own library file in the settings folder)')
     p = sub.add_parser('analyze', help='Process one run folder, saved project, or a selected ZIP run')
     p.add_argument('input', nargs='?', help='Single run folder or .plasmati.json project')
     p.add_argument('--archive')
@@ -46,6 +49,8 @@ def build_parser():
     p.add_argument('--output', required=True, help='Folder in which a new, uniquely named output folder is created')
     p.add_argument('--method', help='Exact bundled method label or XLS/XLSX/CSV method file (complete replacement)')
     p.add_argument('--no-filter', action='store_true')
+    p.add_argument('--outlier-test', choices=sorted(core.REPLICATE_RULES),
+                   help="Test for outlying replicates: dixon (Dixon's Q test, default) or grubbs (Grubbs' test), both at 95 %%")
     g = p.add_argument_group('sample preparation (required unless already established)')
     g.add_argument('--sample-type', choices=['Liquid', 'Solid', 'Solid calibrated'],
                    help='Confirm the sample type ("Solid calibrated": calibrated with solid standards, results already in the solid)')
@@ -61,7 +66,7 @@ def build_parser():
     p.add_argument('--regime', action='append', default=[], metavar='SEQ:ELEMENT:low|high',
                    help='Recorded low/high standard decision for an ambiguous result (repeatable)')
     p.add_argument('--exclude-replicates', action='append', default=[], metavar='SEQ:CHANNEL:N[,N]:REASON',
-                   help='Exclude replicates of a sample by hand (numbers from 1), with a reason; this replaces Dixon\'s test '
+                   help='Exclude replicates of a sample by hand (numbers from 1), with a reason; this replaces the outlier test '
                         'for that result. CHANNEL as in the project, for example "Ca 317.933 axial".')
     p.add_argument('--compare', help='Edited AVG or report workbook (XLS/XLSX) to compare with')
     p.add_argument('--save-project', action='store_true', help='(Always done; kept for compatibility)')
@@ -88,6 +93,13 @@ def cli_main(argv=None):
         for run in history.index_history(args.archive):
             if args.contains.lower() in run.path.lower():
                 print(run.path)
+        return 0
+    if args.command == 'library':
+        if args.make:
+            print(f'Written: {methods.make_library(args.make, args.out)}')
+            return 0
+        own = methods.own_library_file()
+        print(f'Own library file: {own} ' + ('(used)' if own.is_file() else '(none; the built-in limit table is used)'))
         return 0
     if args.command == 'methods':
         for m in methods.load_library()['methods']:
@@ -141,9 +153,11 @@ def cli_main(argv=None):
                 methods.apply_method(project, ms[0], message='CLI --method explicitly selected by the user.')
         st = project.settings
         if not saved_project:
-            # a new run gets the laboratory's rules; a saved project keeps the rules saved with it (V9)
+            # a new run gets the default rules; a saved project keeps the rules saved with it (V9)
             st.limit_policy, st.dilution_limit_policy = 'sample_specific', 'scale_with_dilution'
             st.statistics_basis = 'instrument_when_unfiltered'
+        if args.outlier_test:
+            st.replicate_rule = args.outlier_test
         if args.no_filter:
             st.auto_filter = False
         if args.retain_legacy_assignments:

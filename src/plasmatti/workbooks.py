@@ -196,12 +196,12 @@ def _colour_key(ws, row, col):
 
 
 def _report_text(text):
-    """'<0.5' is written '< 0.5' in the results workbook, as in the laboratory's reports."""
+    """'<0.5' is written '< 0.5' (with a space) in the results workbook."""
     return '< ' + text[1:] if isinstance(text, str) and text.startswith('<') and not text.startswith('< ') else text
 
 
 def round_limit_up(x):
-    """A limit rounded UP to a simple number (agreed with the laboratory, 29 October 2026): steps of 5 in the
+    """A limit rounded UP to a simple number, so that it is never lower than the calculated one: steps of 5 in the
     second digit (24.92 -> 25, 0.21 -> 0.25, 25.31 -> 30), steps of 1 when the number starts with 1
     (1.03 -> 1.1, 0.0123 -> 0.013), so a limit is never raised by more than about 25 %."""
     from decimal import Decimal, ROUND_CEILING
@@ -240,7 +240,7 @@ def report_rows(analysis):
 
 def common_solid_limits(project, analysis):
     """For the researcher's report of solid samples with a limit per sample: per element, the average of the
-    per-sample limits rounded up (round_limit_up; the laboratory's choice, 29 October 2026), or None when the
+    per-sample limits rounded up (round_limit_up), or None when the
     samples' limits differ too much (highest > 1.5 x lowest) and each sample keeps its own limit."""
     if project.settings.sample_type != 'Solid' or project.settings.limit_policy != 'sample_specific':
         return {}
@@ -318,7 +318,7 @@ def _remarks(results, common=None):
 
 
 def write_researcher_workbook(project, analysis, path, prep_status=None, ident_summary='', colour=True):
-    """The results for the researcher in the laboratory's report layout (Arial 10; per element a box with
+    """The results for the researcher in a report layout (Arial 10; per element a box with
     the element, the unit and avg. | stdev.; thin borders round every value; the limit row and its meaning
     under the table). colour=False writes the same workbook in black and white."""
     from openpyxl import Workbook
@@ -348,7 +348,7 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
     positions = []   # (block, element, column)
     for bi, (block, unit) in enumerate(blocks):
         if bi:
-            col += 1   # empty separator column, as in the laboratory's reports
+            col += 1   # empty separator column between the blocks
         for el in elements:
             col += 1
             positions.append((block, el, col))
@@ -608,8 +608,7 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
     ws.page_setup.fitToHeight = 0
     ws.sheet_properties.pageSetUpPr.fitToPage = True
     if not colour:
-        # the researcher's report is one sheet (the laboratory's wish, 3 December 2026); the notes are in the
-        # review file and the detailed files
+        # the researcher's report is one sheet; the notes are in the review file and the detailed files
         _literal_strings(wb)
         save_workbook(wb, path)
         return
@@ -620,13 +619,14 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
     info = [
         ('Run / project', st.project), ('Requester', st.requester),
         ('ICP-OES method', (('not named in the file names' if st.method == core.MASTER_NAME else st.method)
-                            + ' (preference order and limits from the built-in limit table)'
+                            + ' (preference order and limits from the '
+                            + ((project.method_recognition or {}).get('source') or core.MASTER_NAME).lower() + ')'
                             if (project.method_recognition or {}).get('status') == 'MASTER'
                             else methods.describe_method(st.method, methods.load_library())) if st.method else ''),
         ('Sample type', st.sample_type + (f' ({st.sample_type_source})' if st.sample_type_source else ' (NOT CONFIRMED)')),
         ('Reporting basis', 'dry mass' if solid and st.reporting_basis == 'dry' else ('as-weighed' if solid else 'solution')),
         ('Generated', datetime.now(timezone.utc).isoformat(timespec='seconds') + ' (UTC)'),
-        ('Software', f'{core.APP_NAME} - development software; results require laboratory review'),
+        ('Software', f'{core.APP_NAME} {core.APP_VERSION}; review the results before they are reported'),
         ('Run identification', ident_summary),
         ('Standard correction', core.CORRECTION_MODELS.get(st.correction_model, st.correction_model)),
         ('Outlying replicates', core.REPLICATE_RULES.get(st.replicate_rule, st.replicate_rule)
@@ -817,7 +817,7 @@ def write_detailed_workbook(project, analysis, path, prep_status=None, ident_sum
     for key in ('statistics_basis', 'limit_policy', 'dilution_limit_policy', 'boundary_policy', 'auto_filter'):
         meta.append([key, str(getattr(project.settings, key))])
     meta.append(['SD definition', 'Corrected within-measurement replicate SD; not combined measurement uncertainty.'])
-    meta.append(['IMPORTANT', 'DEVELOPMENT SOFTWARE: review flags, identification and preferences before laboratory use. Export is not validation.'])
+    meta.append(['IMPORTANT', 'Review the marks, the identification of the measurements and the settings before the results are reported. Export is not validation.'])
     for item in project.source_manifest:
         meta.append(['Source file SHA256 (import snapshot)', f'{item["path"]}: {item["sha256"]}'])
     for event in project.decision_log:

@@ -11,7 +11,7 @@ import struct
 import zipfile
 
 
-# Read-only cell extraction for the historical laboratory exports.
+# Read-only cell extraction for historical exports.
 #
 # XLSX: standard-library XML/ZIP, cached formula values only.
 # XLS: xlrd when installed; a bounded BIFF8 cached-cell reader otherwise.
