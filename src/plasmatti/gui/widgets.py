@@ -1326,14 +1326,14 @@ class RulesPanel(QWidget):
         cards = [
             ('correction_model', 'How is the standard correction made?', corr),
             ('replicates', 'What happens to outlying replicates?', [
-                ('dixon', "Dixon's Q test (95 %), only for results at or above the limit",
-                 'Default. The most extreme replicate is tested: its distance to the nearest replicate divided by the '
-                 'spread of all replicates. If this is larger than the 95 % table value, that replicate is removed. '
-                 'One test per result.'),
                 ('grubbs', "Grubbs' test (95 %), only for results at or above the limit",
-                 'The replicate farthest from the mean is tested: its distance from the mean divided by the standard '
-                 'deviation of all replicates. If this is larger than the 95 % value, that replicate is removed. '
-                 'One test per result.'),
+                 'Default. The replicate farthest from the mean is tested: its distance from the mean divided by the '
+                 'standard deviation of all replicates. If this is larger than the 95 % value, that replicate is '
+                 'removed. One test per result.'),
+                ('dixon', "Dixon's Q test (95 %), only for results at or above the limit",
+                 'The most extreme replicate is tested: its distance to the nearest replicate divided by the spread of '
+                 'all replicates. If this is larger than the 95 % table value, that replicate is removed. One test per '
+                 'result.'),
                 ('off', 'Keep all replicates', 'No replicate is removed.')]),
             ('channel_score', 'How is the wavelength chosen?', [
                 ('percent', 'Smallest average error of the standards, in %',

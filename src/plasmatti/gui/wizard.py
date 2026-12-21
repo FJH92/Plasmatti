@@ -1275,7 +1275,7 @@ def result_explanation(r, rsd_limit=3.0):
         steps.append(f'The instrument measured {len(reps)} replicates: {e(", ".join(g(x) for x in reps))} mg/L '
                      f'(RSD {pct(r.rsd_initial)}).')
         if r.rejected_indices:
-            how = f'by {core.replicate_test_name(getattr(r, "replicate_rule", "dixon"))} (95 %)'
+            how = f'by {core.replicate_test_name(getattr(r, "replicate_rule", "grubbs"))} (95 %)'
             steps.append(f'Replicate{"s" if len(r.rejected_indices) > 1 else ""} '
                          f'{e(", ".join(str(i) for i in r.rejected_indices))} '
                          f'{"were" if len(r.rejected_indices) > 1 else "was"} removed {how}. '

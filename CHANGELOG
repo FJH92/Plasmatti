@@ -8,7 +8,7 @@
 * Command-line interface (`analyze`, `history`, `methods`, `library`) and Python use without PySide6 (see the README).
 * Reads PerkinElmer Optima replicate reports (CSV and text-based PDF) and WinLab32 result databases, exports of Agilent ICP Expert, Thermo Qtegra and Teledyne Leeman software, and Plasmatti's documented CSV format.
 * Runs with standards between the samples, standards on one side only, one blank or one standard level, and runs corrected with a drift solution.
-* Dixon's Q test or Grubbs' test (both 95 %, two-sided) for outlying replicates, chosen in the calculation rules or with `--outlier-test`; results whose RSD after the blank is above 10 % are marked "needs attention".
+* Grubbs' test (default; recommended in place of Dixon's by the Analytical Methods Committee, Technical Brief 69, 2015) or Dixon's Q test (both 95 %, two-sided) for outlying replicates, chosen in the calculation rules or with `--outlier-test`; results whose RSD after the blank is above 10 % are marked "needs attention".
 * The margin for keeping the preferred wavelength can be changed in the calculation rules.
 * Built-in limit table with example values (one PerkinElmer Optima instrument) and synthetic demonstration sessions (liquid, solid, and other instruments' layouts). A laboratory uses its own limits for one run (method table) or for every run (its own library file, made with `plasmatti library --make`; see `docs/method_library.md`).
 * Exports a review workbook, a report workbook, a Word report with every rule and calculation, a detailed calculations workbook, and a project file (described in `docs/project_file.md`) that can be reopened and recalculated. Every output file carries the citation.
@@ -19,4 +19,4 @@
 * Plasmatti's Excel files name Plasmatti as author and application.
 * Thermo Qtegra exports with the concentration of each run (`ExtCal.Concentration`) give the replicates, so the replicate rules apply; a dilution set in Qtegra is taken out with `MeasuredConcentration.Average`; Excel 2003 XML workbooks (SpreadsheetML) are read; measurements without values (empty or N/A) and incomplete runs are named in the import notes.
 * A real run (anonymised, 86 samples) with its processing by hand and by Plasmatti, in `examples/real`.
-* 138 automatic tests, run on Python 3.10, 3.13 and 3.15.
+* 139 automatic tests, run on Python 3.10, 3.13 and 3.15.

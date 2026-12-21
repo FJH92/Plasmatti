@@ -169,14 +169,14 @@ class NoRsdRule(unittest.TestCase):
         self.assertEqual(removed, [])
         self.assertGreater(initial, 3.0)
 
-    def test_a_project_saved_with_the_rsd_rule_opens_with_dixon(self):
+    def test_a_project_saved_with_the_rsd_rule_opens_with_the_default_test(self):
         project = P.load_demo(prepared=True)
         project.settings.replicate_rule = 'lab_rsd'
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'p.json'
             P.save_project(project, path)
             again = P.load_project(path)
-        self.assertEqual(again.settings.replicate_rule, 'dixon')
+        self.assertEqual(again.settings.replicate_rule, 'grubbs')
         self.assertTrue(any('RSD rule' in n for n in again.migration_notes))
         analysis = P.analyze_identified(again)
         self.assertFalse(any('HIGH_RSD' in r.flags for r in analysis.results))

@@ -30,7 +30,7 @@ Plasmatti carries out these steps through a guided wizard that needs no programm
 * fill in dilutions, masses, and final volumes from sample names or the dissolution file, with their source
 * correct for drift for each sample by interpolating the blank and the standards measured before and after the samples
 * choose the emission line and view from the standards and a built-in limit table
-* treat outlying replicates with Dixon's Q test or Grubbs' test (both 95 %), applied once and only to results at or above the limit
+* treat outlying replicates with Grubbs' test (default) or Dixon's Q test (both 95 %), applied once and only to results at or above the limit
 * exclude replicates of a sample by hand, with a reason saved in the project (this replaces the outlier test for that result)
 * calculate results on another emission line when the chosen one has no value, if the two lines agree
 * report liquids in mg/L and solids in mg/kg, optionally on a dry basis

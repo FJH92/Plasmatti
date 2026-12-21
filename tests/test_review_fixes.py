@@ -60,9 +60,17 @@ class ThreeDilutions(unittest.TestCase):                    # V6
 
 
 class DixonWithoutLimit(unittest.TestCase):                 # V10
+    def test_grubbs_is_the_default(self):
+        self.assertEqual(P.load_demo(prepared=True).settings.replicate_rule, 'grubbs')
+
     def test_no_removal_without_a_limit(self):
+        for rule, name in (('grubbs', "Grubbs' test"), ('dixon', "Dixon's Q test")):
+            with self.subTest(rule=rule):
+                self._no_removal_without_a_limit(rule, name)
+
+    def _no_removal_without_a_limit(self, rule, name):
         project = P.load_demo(prepared=True)
-        self.assertEqual(project.settings.replicate_rule, 'dixon')
+        project.settings.replicate_rule = rule
         analysis = P.analyze(project)
         r = next(x for x in analysis.results if x.category == 'ok' and x.n_kept >= 4 and x.report_value > 10 * (x.dl or 0))
         reading = next(x for x in project.readings if x.sequence == r.sequence and x.channel == r.channel)
@@ -74,7 +82,7 @@ class DixonWithoutLimit(unittest.TestCase):                 # V10
         project.channels[r.channel].dl_mg_kg = None
         without = next(x for x in P.analyze(project).results if x.sequence == r.sequence and x.element == r.element)
         self.assertEqual(without.rejected_indices, [])
-        self.assertIn("No limit for this wavelength: Dixon's Q test not applied; all replicates kept.", without.notes)
+        self.assertIn(f"No limit for this wavelength: {name} not applied; all replicates kept.", without.notes)
 
 
 class RefittedCalibration(unittest.TestCase):                # V2

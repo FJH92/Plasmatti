@@ -265,9 +265,9 @@ def load_project(path):
                      "(one standard chosen per result, wavelength score in mg/L, the run's own method table) and "
                      "Dixon's Q test for replicates. Change them in Calculation rules if wanted.")
     if (p.get('settings') or {}).get('replicate_rule') == 'lab_rsd':
-        p = dict(p, settings=dict(p['settings'], replicate_rule='dixon'))
+        p = dict(p, settings=dict(p['settings'], replicate_rule='grubbs'))
         notes.append("Saved with an RSD rule for replicates, which is not part of this version: "
-                     "Dixon's Q test is used, so removed replicates can differ.")
+                     "Grubbs' test is used, so removed replicates can differ.")
     extra = dict(p.get('extra_fields', {}) or {})
     top = {f.name for f in fields(core.Project)}
     unknown_top = {k: v for k, v in p.items() if k not in top}

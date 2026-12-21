@@ -84120,7 +84120,7 @@
       "sample_type_source": "CLI --sample-type",
       "reporting_basis": "as_weighed",
       "correction_model": "two_point",
-      "replicate_rule": "dixon",
+      "replicate_rule": "grubbs",
       "channel_score": "percent",
       "report_unit": "",
       "method_source": "master"
@@ -84316,7 +84316,7 @@
     "decision_log": [
       {
         "action": "master_table_applied",
-        "time": "2026-12-21T11:55:14.318171+00:00",
+        "time": "2026-12-21T15:38:08.658109+00:00",
         "method": "Built-in limit table",
         "source": "Built-in limit table",
         "status": "MASTER",
@@ -84330,7 +84330,7 @@
       },
       {
         "action": "preparation_confirmed",
-        "time": "2026-12-21T11:55:14.432047+00:00",
+        "time": "2026-12-21T15:38:08.781947+00:00",
         "source": "CLI",
         "reason": "",
         "sample_type": "Liquid",

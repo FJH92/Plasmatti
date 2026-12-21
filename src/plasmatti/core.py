@@ -31,7 +31,7 @@ import re
 #
 # The calculation rules (see docs/CALCULATION_RULES.md):
 # channel score = mean of four absolute blank-corrected standard deviations;
-# preference 1 retained within 10 % of preference 2; Dixon's Q test (95 %) on
+# preference 1 retained within 10 % of preference 2; Grubbs' test (95 %) on
 # outlying replicates; linear sample-blank and standard-response
 # interpolation on the original acquisition sequence; low/high branch chosen
 # from the self-consistent final solution concentration with threshold
@@ -257,9 +257,10 @@ class RunSettings:
     # 'single_standard': one standard, chosen by the size of the reading: the low one if the raw mean is at
     #                    most the switch point (high level x high_standard_boundary_fraction), else the high one.
     correction_model: str = 'two_point'
-    # 'dixon': Dixon's Q test at 95 %; 'grubbs': Grubbs' test at 95 % (two-sided). Either tests one suspect value,
-    # only for results at or above the limit.
-    replicate_rule: str = 'dixon'
+    # 'grubbs': Grubbs' test at 95 %, two-sided (default; the Analytical Methods Committee, Technical Brief 69 (2015),
+    # recommends it in place of Dixon's); 'dixon': Dixon's Q test at 95 %. Either tests one suspect value, only for
+    # results at or above the limit.
+    replicate_rule: str = 'grubbs'
     # 'percent': wavelength score = mean |S - L| / L x 100 (default); 'mg_l': mean |S - L| in mg/L (earlier).
     channel_score: str = 'percent'
     # Reporting unit; '' = mg/L for liquids, mg/kg for solids.
@@ -494,7 +495,7 @@ def exclude_replicates(project, sequence, channel, replicates, reason, time=None
 
 
 def filter_replicates(reading: Reading, rsd_limit: Optional[float] = None, enabled: bool = True,
-                      use_instrument_statistics: bool = True, rule: str = 'dixon', excluded: Sequence[int] = ()
+                      use_instrument_statistics: bool = True, rule: str = 'grubbs', excluded: Sequence[int] = ()
                       ) -> Tuple[List[float], List[int], List[int], float, float]:
     """The outlier test of `rule` on the most extreme replicate (Dixon's Q test or Grubbs' test, both at 95 %), with
     4 or more replicates; at least 3 are always kept. Replicates that the analyst excluded (numbers from 1 in
@@ -895,8 +896,8 @@ SOLID_UNITS = {'mg/kg': 1.0, 'mg/100 g': 0.1, 'g/kg': 0.001, '% (w/w)': 0.0001, 
 LIQUID_UNITS = {'mg/L': 1.0, 'µg/L': 1000.0, 'g/L': 0.001}
 CORRECTION_MODELS = {'two_point': 'Calibration line through the blank, the low and the high standard',
                      'single_standard': 'One standard, chosen by the size of the reading'}
-REPLICATE_RULES = {'dixon': "Dixon's Q test (95 %), only at or above the limit",
-                   'grubbs': "Grubbs' test (95 %), only at or above the limit"}
+REPLICATE_RULES = {'grubbs': "Grubbs' test (95 %), only at or above the limit",
+                   'dixon': "Dixon's Q test (95 %), only at or above the limit"}
 REPLICATE_TEST_NAMES = {'dixon': "Dixon's Q test", 'grubbs': "Grubbs' test"}
 
 

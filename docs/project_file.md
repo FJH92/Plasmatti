@@ -126,7 +126,7 @@ This page describes the file of Plasmatti 1.0.0 (schema `plasmati-project-2`). T
 | `sample_type_source` | text | Where the sample type came from (for example the run folder name or the analyst). Empty means not yet confirmed. |
 | `reporting_basis` | text | Solids: `as_weighed` (default) or `dry` (uses the moisture of each sample). |
 | `correction_model` | text | `two_point`: calibration line through the blank, the low and the high standard (default). `single_standard`: one standard, chosen by the size of the reading. `candidates`: one standard, the analyst asked when unclear (older projects only). |
-| `replicate_rule` | text | `dixon`: Dixon's Q test at 95 % (four to ten replicates); `grubbs`: Grubbs' test at 95 %, two-sided (four to thirty replicates). Either removes at most one outlying replicate, only for results at or above the limit. |
+| `replicate_rule` | text | `grubbs`: Grubbs' test at 95 %, two-sided (four to thirty replicates; default); `dixon`: Dixon's Q test at 95 % (four to ten replicates). Either removes at most one outlying replicate, only for results at or above the limit. |
 | `channel_score` | text | How wavelengths are scored on the standards: `percent` (average error in %, default) or `mg_l` (average error in mg/L). |
 | `report_unit` | text | Unit of the reported results, for example `mg/L`, `µg/L`, `mg/kg`, `mg/100 g`, `% (w/w)`. Empty means mg/L for liquids and mg/kg for solids. |
 | `method_source` | text | `master`: preference order and limits from the built-in limit table (default). `method_table`: from the run's own method table. |

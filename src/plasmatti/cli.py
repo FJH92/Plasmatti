@@ -50,7 +50,7 @@ def build_parser():
     p.add_argument('--method', help='Exact bundled method label or XLS/XLSX/CSV method file (complete replacement)')
     p.add_argument('--no-filter', action='store_true')
     p.add_argument('--outlier-test', choices=sorted(core.REPLICATE_RULES),
-                   help="Test for outlying replicates: dixon (Dixon's Q test, default) or grubbs (Grubbs' test), both at 95 %%")
+                   help="Test for outlying replicates: grubbs (Grubbs' test, default) or dixon (Dixon's Q test), both at 95 %%")
     g = p.add_argument_group('sample preparation (required unless already established)')
     g.add_argument('--sample-type', choices=['Liquid', 'Solid', 'Solid calibrated'],
                    help='Confirm the sample type ("Solid calibrated": calibrated with solid standards, results already in the solid)')
