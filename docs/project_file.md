@@ -37,7 +37,7 @@ This page describes the file of Plasmatti 1.0.0 (schema `plasmati-project-2`). T
 | `demo` | true or false | True for the built-in demonstration sessions. |
 | `source_warnings` | list of text | Messages from the import: which file was read, replicate counts, autosampler matching. |
 | `source_manifest` | list of objects | One entry per imported file: `path` (file name) and `sha256` (checksum of the file's bytes), so that the original files can be recognised later. |
-| `method_recognition` | object | How the preference order and limits of the wavelengths were found: `status` (for example `MASTER` for the built-in limit table), `label`, `source`, the evidence and the candidate method tables that were compared. |
+| `method_recognition` | object | How the preference order and limits of the wavelengths were found: `status` (for example `MASTER` for the limit table), where they came from (`source`, for example `Own limit table` or `No limit table`), `label`, `source`, the evidence and the candidate method tables that were compared. |
 | `standards_recognition` | object | How the standards were recognised: counts of `recognized` and `unresolved` standards, and per standard its sequence, name, elements and the evidence used. |
 | `automatic_run` | object | State of the run identification: a `signature` of the inputs, the analyst's `overrides` and acknowledgements, `events`, and `last_check` (whether the run was ready, its open issues, the counts of each role, and checksums of the method, the sources and the acknowledged items). |
 | `method_notes` | list of text | Notes on the limit table or method table that was applied. |
@@ -129,4 +129,4 @@ This page describes the file of Plasmatti 1.0.0 (schema `plasmati-project-2`). T
 | `replicate_rule` | text | `grubbs`: Grubbs' test at 95 %, two-sided (four to thirty replicates; default); `dixon`: Dixon's Q test at 95 % (four to ten replicates). Either removes at most one outlying replicate, only for results at or above the limit. |
 | `channel_score` | text | How the wavelength of each element is chosen: `calibration` (default; smallest average error in % of the calibration standards read back on the instrument's line, among the wavelengths with a value for at least half of the samples; `percent` is used when the file has none), `percent` (check standards measured with the samples, average error in %) or `mg_l` (check standards, average error in mg/L). |
 | `report_unit` | text | Unit of the reported results, for example `mg/L`, `µg/L`, `mg/kg`, `mg/100 g`, `% (w/w)`. Empty means mg/L for liquids and mg/kg for solids. |
-| `method_source` | text | `master`: preference order and limits from the built-in limit table (default). `method_table`: from the run's own method table. |
+| `method_source` | text | `master`: preference order and limits from the limit table of the user, or from the built-in one for a demo (default). `method_table`: from the run's own method table. |

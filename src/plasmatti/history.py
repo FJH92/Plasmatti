@@ -19,6 +19,7 @@ import zipfile
 from . import tables
 from . import core
 from . import importers
+from . import methods
 
 
 # Read an entire history without combining separate analytical runs.
@@ -293,6 +294,11 @@ def load_project(path):
         extra_fields=extra,
     )
     core._reading_lookup(result.readings)
+    if methods.remove_example_limits(result):
+        result.migration_notes.append(
+            'This project was saved with the example limits of the built-in limit table, which are not valid for your '
+            'instrument. They were removed, so the results have no reporting limit now. You can add your own limit table '
+            'in step 4.')
     return result
 
 

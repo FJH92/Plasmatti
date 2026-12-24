@@ -129,7 +129,7 @@ def load_library(path=None):
     if not path:
         own = own_library_file()
         if not own.is_file():
-            return bundled_library()
+            return dict(bundled_library(), example_table=True)
         try:
             lib = json.loads(own.read_text(encoding='utf-8'))
         except (OSError, ValueError) as exc:
@@ -143,13 +143,8 @@ def load_library(path=None):
     return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'methods': [], 'standard_groups': []}
 
 
-def make_library(table_path, out_path=None, *, name=OWN_TABLE_NAME):
-    """Write a laboratory's own method library from a limit table (XLS, XLSX or CSV; see read_method_file).
-    The table then gives the preference order and the limits for every run. Returns the path written; an
-    existing file is not replaced."""
-    out = Path(out_path) if out_path else own_library_file()
-    if out.exists():
-        raise FileExistsError(f'{out} exists already; move or remove it first.')
+def library_of_table(table_path, *, name=OWN_TABLE_NAME):
+    """A method library with one limit table of the user (XLS, XLSX or CSV; see read_method_file)."""
     channels = read_method_file(table_path)
     rows = []
     for ch, cfg in sorted(channels.items()):
@@ -157,11 +152,21 @@ def make_library(table_path, out_path=None, *, name=OWN_TABLE_NAME):
                      'dl_mg_kg': cfg.dl_mg_kg, 'manual_select': False, 'enabled': True, 'limit_kind': cfg.limit_kind,
                      'limit_source': f'{name} | ' + (cfg.limit_source.split(' | ', 1)[1] if ' | ' in cfg.limit_source else ''),
                      'limit_source_sha256': cfg.limit_source_sha256})
-    lib = {'schema_version': 1, 'origin': f'Made with Plasmatti from {Path(table_path).name}',
-           'notice': 'The laboratory\'s own limit table.', 'master_id': name,
-           'methods': [{'id': name, 'label': name, 'table_name': name, 'source': Path(table_path).name,
-                        'sha256': core.checksum(str(table_path)), 'issues': [], 'channels': rows}],
-           'standard_groups': []}
+    return {'schema_version': 1, 'origin': f'Made with Plasmatti from {Path(table_path).name}',
+            'notice': 'The laboratory\'s own limit table.', 'master_id': name,
+            'methods': [{'id': name, 'label': name, 'table_name': name, 'source': Path(table_path).name,
+                         'sha256': core.checksum(str(table_path)), 'issues': [], 'channels': rows}],
+            'standard_groups': []}
+
+
+def make_library(table_path, out_path=None, *, name=OWN_TABLE_NAME):
+    """Write a laboratory's own method library from a limit table (XLS, XLSX or CSV; see read_method_file).
+    The table then gives the preference order and the limits for every run. Returns the path written; an
+    existing file is not replaced."""
+    out = Path(out_path) if out_path else own_library_file()
+    if out.exists():
+        raise FileExistsError(f'{out} exists already; move or remove it first.')
+    lib = library_of_table(table_path, name=name)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(lib, ensure_ascii=False, indent=1), encoding='utf-8')
     return out
@@ -365,6 +370,61 @@ def master_channels(measured, record, tol=WAVELENGTH_TOLERANCE_NM):
     return out
 
 
+NO_LIMITS_NOTE = ('No limit table was given, so the results have no reporting limit: none of them is reported as "<", and the test '
+                  'for outlying replicates, which needs a limit, is not applied. The limits depend on the instrument and the '
+                  'method, so Plasmatti does not assume them. You can add your own limit table in step 4.')
+
+
+def of_demo(project):
+    """True for a demo, and for a run whose files are all files of the packaged demos (opened from the command line or
+    from Python)."""
+    sums = [str(x.get('sha256', '')) for x in project.source_manifest or []]
+    return bool(project.demo or (sums and set(sums) <= resources.demo_checksums()))
+
+
+def remove_example_limits(project):
+    """Take the example limits out of a real run that an earlier version saved with them. Limits and preferences that
+    the analyst typed or imported stay. Returns the number of wavelengths changed."""
+    if of_demo(project):
+        return 0
+    changed = 0
+    for cfg in project.channels.values():
+        if (cfg.limit_source or '').split(' | ')[0] == core.MASTER_NAME:
+            cfg.preference_order = cfg.dl_mg_l = cfg.dl_mg_kg = None
+            cfg.limit_kind, cfg.limit_source, cfg.limit_source_sha256 = 'DL', '', ''
+            changed += 1
+    if changed:
+        if project.settings.method == core.MASTER_NAME:
+            project.settings.method = core.NO_LIMIT_TABLE
+        project.method_recognition = dict(project.method_recognition or {}, source=core.NO_LIMIT_TABLE)
+        project.method_notes = [NO_LIMITS_NOTE]
+        project.decision_log.append({'action': 'example_limits_removed', 'time': core.utc_now(), 'wavelengths': changed})
+    return changed
+
+
+def has_limits(project):
+    """True when at least one measured wavelength has a limit that this run can use."""
+    solid = project.settings.sample_type == core.SOLID_CALIBRATED
+    return any((c.dl_mg_kg if solid else c.dl_mg_l) is not None for c in project.channels.values())
+
+
+def apply_no_table(project, outcome, method):
+    """A real run without a limit table of the user: no preference order and no limits. The built-in table holds example
+    values of one instrument, which are not valid for another one, so it is used only for the demos."""
+    for cfg in project.channels.values():
+        cfg.preference_order = cfg.dl_mg_l = cfg.dl_mg_kg = None
+        cfg.limit_kind, cfg.limit_source, cfg.limit_source_sha256 = 'DL', '', ''
+    name = (method or {}).get('label', '')
+    project.settings.method = name or core.NO_LIMIT_TABLE
+    project.method_element_order = sorted({core.split_channel(ch)[0] for ch in project.channels})
+    project.method_recognition = dict(outcome or {})
+    project.method_recognition.update(status='MASTER', label=project.settings.method, source=core.NO_LIMIT_TABLE,
+                                      message='No limit table was given.', unmatched_channels=sorted(project.channels),
+                                      method_name=name)
+    project.method_notes = [NO_LIMITS_NOTE]
+    project.decision_log.append({'action': 'no_limit_table', 'time': core.utc_now(), 'method': project.settings.method})
+
+
 def apply_master(project, master, outcome, method):
     """Preference order and limits from the master table for every measured line.
     The method name (from the folder or file names, when present) is kept for the report only."""
@@ -375,14 +435,10 @@ def apply_master(project, master, outcome, method):
         name = method.get('label', '')
     table = master.get('table_name') or core.MASTER_NAME
     chans = master_channels(project.channels, master)
-    vendor = bool((project.source_comparison or {}).get('export_profile'))
-    if not chans and not vendor:
-        project.method_notes = [f'LIMIT TABLE: no measured line is in the {table[0].lower() + table[1:]}.']
-        return
     if not chans:
-        # An export of another instrument whose lines are not in the table: the results are calculated without
-        # reporting limits, and each element uses its line with the best standard agreement. Nothing is guessed.
-        label = 'No limit table (lines of another instrument)'
+        # None of the measured lines is in the table: the results are calculated without reporting limits, and each
+        # element uses its line with the best standard agreement. Nothing is guessed.
+        label = core.NO_LIMIT_TABLE
         project.settings.method = label
         project.method_element_order = sorted({core.split_channel(ch)[0] for ch in project.channels})
         project.method_recognition = dict(outcome or {})
@@ -390,7 +446,7 @@ def apply_master(project, master, outcome, method):
                                           message=f'None of the measured lines is in the {table[0].lower() + table[1:]}.',
                                           unmatched_channels=sorted(project.channels))
         project.method_notes = [f'None of the measured lines is in the {table[0].lower() + table[1:]}, so the results have no '
-                                'reporting limit. You can import your own limits with the Method button.']
+                                'reporting limit. You can add a limit table for these lines in step 4.']
         project.decision_log.append({'action': 'no_limit_table', 'time': core.utc_now(), 'method': label})
         return
     label = name or core.MASTER_NAME

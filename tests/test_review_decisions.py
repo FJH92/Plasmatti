@@ -26,7 +26,7 @@ def row(label, kind, minute, reps):
     return f'{label},{kind},1/1/2026 10:{minute:02d},Ca 317.933,Ca axial,,{m:.6f},{m:.6f},ppm,100,-,-,1,1,1,-,3,{r}\n'
 
 
-def calculated(path):
+def calculated(path, limit=None):
     details = {}
     readings, notes = P.load_files([path], details=details)
     project = P.make_project(readings, [path], warnings=notes, source_comparison=details)
@@ -35,6 +35,8 @@ def calculated(path):
         P.acknowledge_blocks(project, P.blocks_token(project))
     project.settings.sample_type = 'Liquid'
     project.settings.sample_type_source = 'test'
+    for cfg in project.channels.values():
+        cfg.dl_mg_l, cfg.limit_kind = limit, 'LOQ'
     for a in project.assignments.values():
         if a.role == 'Sample':
             a.preparation_source = 'test'
@@ -55,7 +57,7 @@ def large_blank_run(folder):
 class PrecisionAfterBlankSubtraction(unittest.TestCase):                  # V7
     def test_imprecise_after_the_blank_needs_attention(self):
         with tempfile.TemporaryDirectory() as tmp:
-            project, analysis = calculated(large_blank_run(tmp))
+            project, analysis = calculated(large_blank_run(tmp), limit=0.05)
         r = {x.sample_id: x for x in analysis.results}
         x, y = r['Sample X'], r['Sample Y']
         self.assertAlmostEqual(x.corrected_mean_mg_l, 1.0, delta=0.01)

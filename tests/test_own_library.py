@@ -40,9 +40,9 @@ class OwnLibrary(unittest.TestCase):
             os.environ['PLASMATTI_LIBRARY'] = self.saved
         self.tmp.cleanup()
 
-    def test_without_the_file_the_built_in_table_is_used(self):
+    def test_without_the_file_the_built_in_table_is_marked_as_an_example(self):
         self.assertFalse(self.lib_file.exists())
-        self.assertEqual(methods.load_library(), methods.bundled_library())
+        self.assertEqual(methods.load_library(), dict(methods.bundled_library(), example_table=True))
 
     def test_own_table_gives_the_limits_of_every_run(self):
         built_in = P.load_demo(prepared=True)
@@ -77,7 +77,7 @@ class OwnLibrary(unittest.TestCase):
         env = dict(COMMAND_ENV, PLASMATTI_LIBRARY=str(self.lib_file))
         out = subprocess.run(COMMAND + ['library'], env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertIn('built-in limit table is used', out.stdout)
+        self.assertIn('the results have no reporting limits', out.stdout)
 
     def test_a_damaged_file_is_reported(self):
         self.lib_file.write_text('{not json', encoding='utf-8')

@@ -148,7 +148,8 @@ def _correction_text(w, st, model):
         w('             otherwise the analyst decides.')
 
 
-def _rules_text(w, st, solid, dry, unit):
+def _rules_text(w, project, solid, dry, unit):
+    st = project.settings
     model, rule = st.correction_model, st.replicate_rule
     w('SYMBOLS AND RULES (settings of this run)')
     w('-' * 100)
@@ -204,7 +205,7 @@ def _rules_text(w, st, solid, dry, unit):
     w(f'  {"Check standards:  " if st.channel_score == "calibration" else "Wavelength choice:"} score = mean of {expr} over the low and the high standard, before and after')
     w(f'             the samples ({unit_s}; smaller is better). The best preference-1 wavelength is kept unless its')
     w(f'             score is more than {_n(100 * st.relative_preference_tolerance)} % worse than the best preference-2 wavelength.')
-    w('  Preference and limits: ' + core.METHOD_SOURCES.get(st.method_source, st.method_source) + '.')
+    w('  Preference and limits: ' + core.limit_table_words(project) + '.')
     w('')
 
 
@@ -254,7 +255,7 @@ def calculation_model(project, analysis):
     w(f'{core.APP_NAME} - CALCULATIONS EXPLAINED')
     w(rule)
     w(f'Run:            {st.project or "(no name)"}')
-    w(f'Method:         {st.method if st.method and st.method != core.MASTER_NAME else "(not named)"}')
+    w(f'Method:         {core.method_name(st) or "(not named)"}')
     w(f'Sample type:    {st.sample_type}' + (f' (reporting basis: {"dry mass" if dry else "as weighed"})' if solid else ''))
     w(f'Unit:           {unit}')
     w(f'Generated:      {datetime.now(timezone.utc).isoformat(timespec="seconds")} (UTC)')
@@ -264,7 +265,7 @@ def calculation_model(project, analysis):
     w('measured solution unless stated. Numbers are shown with up to 6 significant figures; the program')
     w('calculates with full precision, so the last digit of a hand calculation can differ slightly.')
     w('')
-    _rules_text(w, st, solid, dry, unit)
+    _rules_text(w, project, solid, dry, unit)
 
     by_element = defaultdict(list)
     for r in analysis.results:

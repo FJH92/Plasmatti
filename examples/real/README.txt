@@ -41,10 +41,11 @@ Processing by hand
 Processing with Plasmatti (folder "Plasmatti 1.0.0 output")
 
 method_library.json
-    The library used for this run: the built-in limit table of Plasmatti and the
-    composition of the multi-element standard of the run ("SS028228", the elements
-    measured at 1 and 20 mg/L). Without it, Plasmatti asks for that composition once
-    (in the desktop wizard).
+    The library used for this run: its limit table (the same values as the example
+    table in Plasmatti) and the composition of the multi-element standard of the run
+    ("SS028228", the elements measured at 1 and 20 mg/L). Without it, Plasmatti asks for
+    that composition once (in the desktop wizard), and the results have no reporting
+    limits.
 
     The output was made by Plasmatti 1.0.0 from the database "17092026 results.mdb", in
     this folder:

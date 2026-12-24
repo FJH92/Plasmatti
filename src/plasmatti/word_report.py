@@ -317,8 +317,9 @@ def _correction_formulas(doc, st, model, x_bar):
     doc.para('A concentration above the highest standard is extrapolated and noted ("dilute and measure again").')
 
 
-def _calc_formulas(doc, st, solid, dry, unit):
+def _calc_formulas(doc, project, solid, dry, unit):
     """Section 1: the general equations of this run, written once."""
+    st = project.settings
     model, rule = st.correction_model, st.replicate_rule
     x_bar = '<m:bar><m:barPr><m:pos m:val="top"/></m:barPr><m:e>' + _mr('x') + '</m:e></m:bar>'
     doc.heading(1, '1  How each result is calculated', 'formulas', page_break=True)
@@ -428,7 +429,7 @@ def _calc_formulas(doc, st, solid, dry, unit):
                  + _md(_mr('S') + _mt(' − ') + _mr('L'), '|', '|') + _mt('  mg/L'), 'smaller is better')
     doc.para(f'The best preference-1 wavelength is used unless its score is more than {explanations._n(100 * st.relative_preference_tolerance)} % '
              'worse than the best preference-2 wavelength. Preference order and limits come from: '
-             + core.METHOD_SOURCES.get(st.method_source, st.method_source) + '.')
+             + core.limit_table_words(project) + '.')
 
 
 def _calc_notes(r, rec, rsd_limit):
@@ -444,13 +445,13 @@ def _calc_notes(r, rec, rsd_limit):
         notes.append('Above highest standard')
     if any(f.startswith('BELOW_') for f in r.flags):
         notes.append('Below limit')
-    names = {'SUMMARY_ONLY': 'Instrument mean only', 'MISSING_SD': 'No SD', 'REVIEW': 'Review',
+    names = {'NEGATIVE': 'Zero or negative result', 'SUMMARY_ONLY': 'Instrument mean only', 'MISSING_SD': 'No SD', 'REVIEW': 'Review',
              'ONE_STANDARD': 'Only the low standard usable'}
     for f in r.flags:
         if f in names:
             notes.append(names[f])
         elif f.startswith('MISSING_'):
-            notes.append('No ' + f[8:] + ' in the method table')
+            notes.append('No reporting limit')
     if 'STANDARD_OFF' in (getattr(r, 'marks', None) or []):
         notes.append(f'Standard more than {core.STANDARD_CHECK_TOLERANCE:.0%} off (\u2020)')
     if 'BLANK_OFF' in (getattr(r, 'marks', None) or []):
@@ -557,7 +558,7 @@ def write_calculation_docx(project, analysis, path):
     for r in analysis.results:
         counts[r.category] += 1
     std_checks = len(getattr(analysis, 'standard_checks', None) or [])
-    method_shown = st.method if st.method and st.method != core.MASTER_NAME else 'not named in the file names'
+    method_shown = core.method_name(st) or 'not named in the file names'
     info = [['Run', run_name], ['Method', method_shown],
             ['Sample type', st.sample_type + (f' (reported on {"dry mass" if dry else "mass as weighed"})' if solid else '')],
             ['Unit', unit], ['Files', '; '.join(Path(p).name for p in project.source_paths)],
@@ -573,7 +574,7 @@ def write_calculation_docx(project, analysis, path):
                                                                'One standard, Plasmatti asks when unclear')],
              ['Outlying replicates', core.REPLICATE_RULES.get(st.replicate_rule, st.replicate_rule) if st.auto_filter else 'Switched off'],
              ['Choosing the wavelength', core.channel_score_words(project, analysis)],
-             ['Preference and limits from', core.METHOD_SOURCES.get(st.method_source, st.method_source)],
+             ['Preference and limits from', core.limit_table_words(project)],
              ['Limits', _limit_rule_text(st, solid)],
              ['Mean and SD', mean_sd]]
     doc.table(rules, [3400, 8000], size=18)
@@ -606,7 +607,7 @@ def write_calculation_docx(project, analysis, path):
     doc.para([_dx_link('flagged', '3  Results to look at (flagged)')])
     doc.para(_dx_run('How to cite Plasmatti: ' + core.APP_CITATION_TEXT, italic=True, color='595959'))
 
-    _calc_formulas(doc, st, solid, dry, unit)
+    _calc_formulas(doc, project, solid, dry, unit)
 
     # --- per element ---------------------------------------------------------------------------
     flagged = []

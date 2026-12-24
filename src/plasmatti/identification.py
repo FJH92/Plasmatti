@@ -39,8 +39,14 @@ SIGNATURE_SCHEMA = 2
 _LIBRARY = None
 
 
+def forget_library():
+    """Read the method library again at its next use (after the user added a limit table)."""
+    global _LIBRARY
+    _LIBRARY = None
+
+
 def library():
-    """The bundled method library, read once and kept."""
+    """The method library, read once and kept."""
     global _LIBRARY
     if _LIBRARY is None:
         _LIBRARY = methods.load_library()
@@ -728,7 +734,7 @@ def _method_summary(method, rec, lib_):
     """The method for the identification summary: its name (or that the file names give none) and where the
     preference order and the limits come from."""
     if rec.get('status') == 'MASTER':
-        name = 'not named in the file names' if not method or method == core.MASTER_NAME else method
+        name = 'not named in the file names' if not method or method in (core.MASTER_NAME, core.NO_LIMIT_TABLE) else method
         return f'{name} (preference order and limits: {(rec.get("source") or core.MASTER_NAME).lower()})'
     name = methods.describe_method(method, lib_) if method else 'not identified'
     return f'{name} ({rec.get("status", "UNRESOLVED").replace("_", " ").lower()})'

@@ -916,7 +916,7 @@ class MethodDialog(QDialog):
         self.apply_btn = QPushButton('Use this method')
         self.import_btn = QPushButton('Import table')
         self.import_btn.setToolTip('Use your own method table (XLS, XLSX or CSV)')
-        self.search.setToolTip('The built-in methods. Use "Import method table" for your own.')
+        self.search.setToolTip('The methods in your method library. Use "Import table" for another one.')
         row.addWidget(QLabel('Other method (library):'))
         row.addWidget(self.search)
         row.addWidget(self.methods, 1)
@@ -1179,6 +1179,10 @@ FIXED_RULES = {'dilution_limit_policy': 'scale_with_dilution', 'limit_policy': '
                'statistics_basis': 'instrument_when_unfiltered'}
 DEFAULT_RULES = {f: getattr(core.RunSettings(), f) for f in RULE_FIELDS}
 
+NO_LIMITS_TEXT = ('<b>This run has no limit table.</b> All concentrations are calculated, but the results have no reporting limit, so none of '
+                  'them is shown as "&lt;", and the test for outlying replicates is not applied. The limits depend on your '
+                  'instrument and method. Add your own table to use them.')
+
 RULES_HELP = (
     '## This page\n'
     'These rules decide how every result is calculated. The defaults are already selected; change a rule only when '
@@ -1190,8 +1194,9 @@ RULES_HELP = (
     '3. Wavelength: how the wavelength of each element is chosen, with the calibration standards or with the check '
     'standards.\n\n'
     '## The limits (not a question)\n'
-    'The limit of each wavelength (LOQ) comes from the built-in limit table, in mg/L of the solution that was '
-    'measured. Plasmatti converts it to the original sample in the same way as the result:\n'
+    'The limit of each wavelength (LOQ) comes from your own limit table, in mg/L of the solution that was measured. '
+    'Without a limit table, the concentrations are calculated without reporting limits, and the test for outlying '
+    'replicates is not applied, because it is used only for results at or above the limit. Plasmatti converts it to the original sample in the same way as the result:\n'
     '    liquid sample:   limit = LOQ × dilution\n'
     '    solid sample:    limit (mg/kg) = LOQ (mg/L) × final volume (mL) ÷ mass (g) × dilution\n'
     'A result below its limit is reported as "<limit". Example: LOQ 0.07 mg/L and a dilution of 10 give "<0.7" mg/L; '
@@ -1201,12 +1206,15 @@ RULES_HELP = (
     'Mean and SD rows of the instrument file). When a replicate is removed, Plasmatti calculates them from the kept '
     'replicates: x̄ = Σ x / n,  s = √( Σ (x − x̄)² / (n − 1) ).\n\n'
     '## Buttons\n'
-    '"Use the defaults" selects the default of every question. A saved project keeps the rules it was made with.\n\n'
+    '"Use the defaults" selects the default of every question. A saved project keeps the rules it was made with.\n'
+    '"Add your limit table" is shown when a run has no limits. It reads a table (XLS, XLSX or CSV) with one row for each '
+    'wavelength and uses it for this run or for every run. "Save an empty table" writes such a table with the '
+    'wavelengths of this run, in which you fill in your limits.\n\n'
     '## Good to know\n'
-    'The preference order and the limit of every wavelength come from the built-in limit table. Wavelengths within '
-    '0.01 nm of a table entry count as the same line. The built-in values are examples, set for one PerkinElmer '
-    'Optima instrument: check them, or use your own limit table (a method table imported for a run, or your own '
-    'library file for every run; see docs/method_library.md in the repository).\n'
+    'The preference order and the limit of every wavelength come from the limit table. Wavelengths within 0.01 nm of '
+    'a table entry count as the same line. The demos use a built-in table with example values. These values are not '
+    'valid for your instrument, so Plasmatti does not use them for your runs. See docs/method_library.md in the '
+    'repository.\n'
     'Every rule is written out with the numbers of this run in "Detailed explanations.docx" in the export.')
 
 
@@ -1329,7 +1337,7 @@ RULE_DETAILS = {
         '    in mg/L:   score = (1/N) × Σ |S − L|\n'
         'A smaller score is better. A wavelength without both standards gets no score and is not used.\n'
         '## The choice with the check standards\n'
-        'Each wavelength has a preference from the built-in limit table (1 = preferred, 2 = second choice). The best '
+        'Each wavelength has a preference from the limit table (1 = preferred, 2 = second choice). The best '
         'preference-1 wavelength is used, unless its score is worse than the best preference-2 wavelength by more '
         'than the margin m (default 10 %, set on this page):\n'
         '    preference 2 is used if   score(best 1) > (1 + m/100) × score(best 2)\n'
@@ -1350,6 +1358,7 @@ class RulesPanel(QWidget):
     """The calculation rules as questions with the options visible. Nothing in the project changes
     until commit(), which returns a changed copy."""
     changed = Signal()
+    limits_added = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1360,6 +1369,22 @@ class RulesPanel(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         self.status = banner('', 'info')
         outer.addWidget(self.status)
+        self.limits_box = QFrame()
+        self.limits_box.setObjectName('limitsBox')
+        self.limits_box.setStyleSheet('#limitsBox {background:#fff7ed; border:1px solid #fdba74; border-radius:6px;}')
+        lv = QHBoxLayout(self.limits_box)
+        self.limits_text = QLabel('')
+        self.limits_text.setWordWrap(True)
+        lv.addWidget(self.limits_text, 1)
+        self.limits_btn = QPushButton('Add your limit table')
+        self.limits_btn.setToolTip('An XLS, XLSX or CSV table with the limit of each wavelength')
+        self.empty_btn = QPushButton('Save an empty table')
+        self.empty_btn.setToolTip('A CSV file with the wavelengths of this run, in which you fill in your limits')
+        lv.addWidget(self.limits_btn)
+        lv.addWidget(self.empty_btn)
+        self.limits_btn.clicked.connect(self.add_limits)
+        self.empty_btn.clicked.connect(self.save_empty_table)
+        outer.addWidget(self.limits_box)
         row = QHBoxLayout()
         self.defaults_btn = QPushButton('Use the defaults')
         row.addWidget(self.defaults_btn)
@@ -1485,12 +1510,60 @@ class RulesPanel(QWidget):
 
     def load(self, project):
         self.project = project
+        self.limits_box.setVisible(not methods.has_limits(project))
+        self.limits_text.setText(NO_LIMITS_TEXT)
         self._build(project.settings)
         self.loaded = self.rules_of(project.settings)
         self.old_limits = any(getattr(project.settings, k) != FIXED_RULES[k]
                               for k in ('dilution_limit_policy', 'limit_policy'))
         self.old_statistics = project.settings.statistics_basis != FIXED_RULES['statistics_basis']
         self.set_rules(dict(self.loaded))
+
+    # -- the limit table of the user --
+    def add_limits(self):
+        """Read the user's limit table and use it for this run or for every run."""
+        path, _ = QFileDialog.getOpenFileName(self, 'Your limit table', '', 'Limit tables (*.csv *.xlsx *.xls)')
+        if not path:
+            return
+        try:
+            library = methods.library_of_table(path)
+            found = [c for c in methods.master_channels(self.project.channels, methods.master_record(library)).values()
+                     if c.dl_mg_l is not None or c.dl_mg_kg is not None]
+            if not found:
+                raise ValueError('No wavelength of this run has a limit in this table. "Save an empty table" gives a table with the '
+                                 'wavelengths of this run, in which you can fill in your limits.')
+            text = f'The table has a limit for {len(found)} of the {len(self.project.channels)} wavelengths of this run.'
+            every = False
+            if not methods.own_library_file().is_file():
+                answer = ui.ask3(self, 'Your limit table', text + '\n\nUse this table for every run, or only for this run?',
+                                 yes='Every run', no='Only this run')
+                if answer == 'cancel':
+                    return
+                every = answer == 'yes'
+            rules = self.rules()
+            draft = copy.deepcopy(self.project)
+            importers.apply_method_source(draft, library)
+            draft.decision_log.append({'action': 'limit_table_added', 'time': core.utc_now(), 'file': Path(path).name,
+                                       'sha256': core.checksum(path), 'used_for': 'every run' if every else 'this run'})
+            if every:
+                methods.make_library(path)
+                identification.forget_library()
+        except Exception as exc:
+            ui.warn(self, 'Limit table not used', exc)
+            return
+        self.load(draft)
+        self.set_rules(rules)
+        self.limits_added.emit()
+
+    def save_empty_table(self):
+        """A CSV file with the wavelengths of this run and empty limits."""
+        path, _ = QFileDialog.getSaveFileName(self, 'Save an empty limit table', 'Limit table.csv', 'CSV files (*.csv)')
+        if not path:
+            return
+        try:
+            core.export_method_template(path, {ch: core.ChannelSetting(ch, limit_kind='LOQ') for ch in self.project.channels})
+        except OSError as exc:
+            ui.warn(self, 'Table not saved', exc)
 
     def set_rules(self, rules):
         self._loading = True

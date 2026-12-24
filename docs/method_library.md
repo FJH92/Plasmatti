@@ -1,31 +1,42 @@
 # The method library and your own limit table
 
-Plasmatti takes the preference order of the emission lines and the reporting limit (LOQ) of each line from a limit
-table. This file describes where that table comes from and how a laboratory uses its own.
+Plasmatti takes the preference order of the emission lines and the reporting limit (LOQ) of each line from the limit
+table of the laboratory. This file describes how a laboratory uses its own table.
+
+## Without a limit table
+
+The limits depend on the instrument, the method and the sample preparation, so Plasmatti does not assume them. A run
+without a limit table is calculated in full, but its results have no reporting limit. None of them is reported as "<",
+and each one has the status "no reporting limit". A result needs attention when its RSD after subtraction of the blank
+is above 10 % or when it is zero or negative, because these results may be below the limit of the instrument. The test for outlying replicates is not applied, because it is used only
+for results at or above the limit. Each element uses the emission line that agrees best with the standards.
 
 ## The built-in limit table
 
 The package contains one limit table (`src/plasmatti/data/method_library.json`). Its values are **examples**: the
 limits and the preference order were set for one PerkinElmer Optima ICP-OES and are not valid for another
-instrument, method or sample preparation. The results of every run name the table that was used.
+instrument, method or sample preparation. Plasmatti uses them **only for the demos**. When a project that an earlier
+version saved with these example limits is opened, they are removed and a message says so. The results of every run
+name the table that was used.
 
 ## Your own limit table
 
 There are two ways to use your own limits.
 
-1. **For one run.** On the Results page, the Method button imports a method table (XLS, XLSX or CSV). On the
-   command line: `--method FILE`. The table replaces the built-in one for that run only.
-2. **For every run.** Make your own library file once:
+1. **For one run.** In step 4 (Calculation rules), click "Add your limit table", choose the file (XLS, XLSX or CSV)
+   and then "Only this run". "Save an empty table" writes a CSV file with the emission lines of the run, in which
+   you fill in your limits. On the command line: `--method FILE`.
+2. **For every run.** Choose "Every run" in the same window, or make your own library file once on the command line:
 
    ```
    plasmatti library --make "my limits.csv"
    ```
 
    This writes `method_library.json` to Plasmatti's settings folder: `%APPDATA%\Plasmatti\` on Windows,
-   `$XDG_CONFIG_HOME/Plasmatti/` or `~/.config/Plasmatti/` elsewhere. When this file exists, Plasmatti uses it in
-   place of the built-in table, and the results name it "Own limit table". The environment variable
-   `PLASMATTI_LIBRARY` can name another file. `plasmatti library` shows which file is used. To return to the
-   built-in table, move or remove the file. An existing file is never replaced: move it first to make a new one.
+   `$XDG_CONFIG_HOME/Plasmatti/` or `~/.config/Plasmatti/` elsewhere. When this file exists, Plasmatti uses it
+   for every run, and the results name it "Own limit table". The environment variable
+   `PLASMATTI_LIBRARY` can name another file. `plasmatti library` shows which file is used. To stop using
+   it, move or remove the file. An existing file is never replaced: move it first to make a new one.
 
 The library file stays on your computer; it is not part of the package or the repository.
 

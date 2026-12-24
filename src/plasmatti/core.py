@@ -58,7 +58,7 @@ GENERIC_ELEMENTS = {
 }
 
 # Result-status categories shared by GUI, CLI and export.
-ATTENTION_FLAGS = ('HIGH_RSD', 'HIGH_CORRECTED_RSD', 'SUMMARY_ONLY', 'MISSING_SD', 'REVIEW', 'ONE_STANDARD', 'OTHER_WAVELENGTH', 'OTHER_BLANK',
+ATTENTION_FLAGS = ('HIGH_RSD', 'HIGH_CORRECTED_RSD', 'NEGATIVE', 'SUMMARY_ONLY', 'MISSING_SD', 'REVIEW', 'ONE_STANDARD', 'OTHER_WAVELENGTH', 'OTHER_BLANK',
                    'DILUTIONS_DIFFER')
 CATEGORY_LABELS = {'ok': 'OK', 'below_limit': 'Below reporting limit',
                    'attention': 'Needs attention', 'blocked': 'Blocked (not calculated)'}
@@ -68,12 +68,13 @@ def result_category(flags: Sequence[str]) -> str:
     """'blocked' > 'attention' > 'below_limit' > 'ok'.
 
     Below-limit results are ordinary reportable outcomes, not failures. A
-    below-limit result that ALSO has e.g. HIGH_RSD is 'attention'.
+    below-limit result that ALSO has e.g. HIGH_RSD is 'attention'. A result without
+    a limit (MISSING_LOQ, MISSING_LOD, MISSING_DL) is 'ok' unless another flag is set.
     """
     flags = list(flags)
     if 'BLOCKED' in flags:
         return 'blocked'
-    if any(f in ATTENTION_FLAGS or f.startswith('MISSING_') for f in flags):
+    if any(f in ATTENTION_FLAGS for f in flags):
         return 'attention'
     if any(f.startswith('BELOW_') for f in flags):
         return 'below_limit'
@@ -925,14 +926,30 @@ def replicate_test_name(rule):
 CHANNEL_SCORES = {'calibration': 'Calibration standards: smallest average error in % when read back on the calibration line',
                   'percent': 'Check standards: smallest average error in % before and after the samples',
                   'mg_l': 'Check standards: smallest average error in mg/L before and after the samples'}
-METHOD_SOURCES = {'master': 'Built-in limit table, for every run', 'method_table': "The run's own method table"}
-MASTER_NAME = 'Built-in limit table'
+MASTER_NAME = 'Built-in limit table'                # example values: used only for the demos
+NO_LIMIT_TABLE = 'No limit table'                   # a real run of a user who has not given limits
+
+
+def method_name(settings):
+    """The name of the instrument method of the run, or '' when none is known."""
+    return '' if settings.method in (MASTER_NAME, NO_LIMIT_TABLE) else settings.method
+
+
+def limit_table_words(project):
+    """Where the preference order of the wavelengths and the reporting limits come from, for the reports."""
+    source = (project.method_recognition or {}).get('source') or ''
+    if project.settings.method_source != 'master':
+        return "The run's own method table"
+    if source == NO_LIMIT_TABLE or project.settings.method == NO_LIMIT_TABLE:
+        return 'No limit table was given, so the results have no reporting limit'
+    if source == MASTER_NAME:
+        return 'Built-in limit table (example values, for the demos only)'
+    return source or 'Limit table of the user'
 
 
 def run_name(settings):
     """The name of the run for folders and titles: the project name, else the method name, else 'Plasmatti run'."""
-    method = settings.method if settings.method != MASTER_NAME else ''
-    return settings.project or method or 'Plasmatti run'
+    return settings.project or method_name(settings) or 'Plasmatti run'
 # Dixon's Q, 95 % confidence, two-sided (Rorabacher, Anal. Chem. 63 (1991) 139-146)
 DIXON_Q95 = {3: 0.970, 4: 0.829, 5: 0.710, 6: 0.625, 7: 0.568, 8: 0.526, 9: 0.493, 10: 0.466}
 
@@ -1863,13 +1880,19 @@ def analyze(project: Project) -> Analysis:
                 flags.append('ONE_STANDARD')
             if any(n.startswith('The standard blank ') and 'were corrected with the standard blank' in n for n in d['notes']):
                 flags.append('OTHER_BLANK')
+            below = False
             if limit is None:
                 flags.append('MISSING_' + kind)
+                if avg_corr <= 0:
+                    flags.append('NEGATIVE')
+                    notes.append('The result is zero or negative, and there is no reporting limit to compare it with.')
             else:
                 finite_positive(limit, 'Reporting limit')
-                if value < limit:
+                below = value < limit
+                if below:
                     flags.append('BELOW_' + kind)
-                elif sd_corr is not None and avg_corr and 100 * sd_corr / abs(avg_corr) > CORRECTED_RSD_LIMIT:
+            if not below:
+                if sd_corr is not None and avg_corr and 100 * sd_corr / abs(avg_corr) > CORRECTED_RSD_LIMIT:
                     # the replicates agree as measured, but after the blank is subtracted the result is imprecise
                     flags.append('HIGH_CORRECTED_RSD')
                     notes.append(('The RSD of the replicates is ' if d.get('uncorrected') else

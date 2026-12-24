@@ -194,8 +194,8 @@ QUESTIONS_HELP = (
     'Identification shows the role Plasmatti gave every measurement (sample, blank, standard, rinse) and lets you '
     'change it. Method shows the method name and the wavelengths with their priority and limit.\n\n'
     '## Good to know\n'
-    '"No reporting limit": the limit table has no limit for that wavelength, so Plasmatti cannot tell whether a result '
-    'is below the limit. Plasmatti never guesses a limit.\n'
+    '"No reporting limit": you have not given a limit for that wavelength, so Plasmatti cannot tell whether a result is '
+    'below the limit. Plasmatti never guesses a limit. You can add your own limit table in step 4.\n'
     'Answering the questions identifies the measurements; it does not approve the quality of the results.')
 
 PREPARATION_HELP = (
@@ -1092,6 +1092,7 @@ class RulesPage(Page):
         v = QVBoxLayout(self)
         widgets.help_row(v, self, 'Check the rules, change one if needed, then click Next.', 'Calculation rules help', widgets.RULES_HELP)
         self.panel = widgets.RulesPanel()
+        self.panel.limits_added.connect(lambda: self.host.set_project(self.panel.project))
         v.addWidget(self.panel, 1)
 
     def initializePage(self):
@@ -1193,7 +1194,9 @@ def flag_words(r, rsd_limit=3.0):
                          + f' (RSD above {core.CORRECTED_RSD_LIMIT:g} %)')
         elif f == 'BLOCKED':
             words.append('not calculated')
-        elif f.startswith('MISSING_'):
+        elif f == 'NEGATIVE':
+            words.append('zero or negative result')
+        elif f.startswith('MISSING_') and f != 'MISSING_SD':
             words.append('no reporting limit')
         elif f == 'SUMMARY_ONLY':
             words.append('only the average was exported (no replicates)')
@@ -1372,7 +1375,7 @@ def result_explanation(r, rsd_limit=3.0):
             steps.append(f'Calculated value {g(r.report_value)} {e(r.units)} is below the limit of {lim_text(r)} {e(r.units)} '
                          f'({e(r.limit_kind)}), so it is reported as "{e(r.reported)}".')
         elif r.dl is None:
-            steps.append(f'Result {e(r.reported)} {e(r.units)}. The method has no reporting limit for this wavelength.')
+            steps.append(f'Result {e(r.reported)} {e(r.units)}. There is no reporting limit for this wavelength.')
         else:
             steps.append(f'Result {e(r.reported)} {e(r.units)} (limit {lim_text(r)} {e(r.units)}, {e(r.limit_kind)}).')
     if r.units == 'mg/kg' and r.volume_ml is None and r.mass_used_g is None:
@@ -1395,6 +1398,8 @@ RESULTS_HELP = (
     'after blank subtraction). Red = not '
     'calculated. The filter buttons above the table have the same colours and show only that group when clicked. '
     'The same colours are used in the exported workbooks.\n'
+    'A result without a reporting limit is white, and its status says "no reporting limit". It is orange only when it is '
+    'imprecise (RSD above 10 %), zero or negative, or has another reason to check it.\n'
     'Below the limit is a normal outcome, not an error. Near zero the replicates scatter a lot, so a high RSD on a '
     'below-limit result is expected; such results count as "below limit". Their flag stays in the details and in the '
     'export.\n'

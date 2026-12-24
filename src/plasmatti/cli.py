@@ -109,7 +109,7 @@ def cli_main(argv=None):
             print(f'Written: {methods.make_library(args.make, args.out)}')
             return 0
         own = methods.own_library_file()
-        print(f'Own library file: {own} ' + ('(used)' if own.is_file() else '(none; the built-in limit table is used)'))
+        print(f'Own library file: {own} ' + ('(used)' if own.is_file() else '(none; the results have no reporting limits. Only the demos use the built-in example limits)'))
         return 0
     if args.command == 'methods':
         for m in methods.load_library()['methods']:
@@ -164,7 +164,11 @@ def cli_main(argv=None):
             if Path(args.method).is_file():
                 methods.import_method_file(project, args.method)
             else:
-                ms = [m for m in methods.load_library()['methods'] if methods.method_key(m['label']) == methods.method_key(args.method)]
+                lib = methods.load_library()
+                if lib.get('example_table') and not methods.of_demo(project):
+                    raise ValueError('The built-in limit table holds example values and is used only for the demos. Give the '
+                                     'file of your own limit table with --method.')
+                ms = [m for m in lib['methods'] if methods.method_key(m['label']) == methods.method_key(args.method)]
                 if len(ms) != 1:
                     raise ValueError('Method name is not uniquely matched; list available methods first.')
                 methods.apply_method(project, ms[0], message='CLI --method explicitly selected by the user.')

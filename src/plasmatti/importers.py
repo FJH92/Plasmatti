@@ -1087,17 +1087,20 @@ def discover_run_files(chosen):
     return out
 
 
-def apply_method_source(project):
-    """Set preference order and limits for the measured lines: from the master table (default)
-    or from the run's own method table recognised from the file names and lines."""
-    pass
-    lib = methods.load_library()
+def apply_method_source(project, library=None):
+    """Set preference order and limits for the measured lines: from the user's limit table (default) or from the run's
+    own method table recognised from the file names and lines. The built-in table holds example values of one
+    instrument, so it is used only for the demos; another run without a table of the user gets no limits.
+    `library` replaces the library file, for a table that is used for this run only."""
+    lib = library if library is not None else methods.load_library()
     day = (project.source_comparison or {}).get('instrument_session') or {}
     names = list(project.source_paths) + [f'instrument method ({m})' for m in day.get('methods', [])]
     outcome, method = recognition.recognize_method(names, project.channels, lib)
     project.method_recognition = outcome
     master = methods.master_record(lib)
-    if project.settings.method_source == 'master' and master is not None:
+    if lib.get('example_table') and not methods.of_demo(project):
+        methods.apply_no_table(project, outcome, method)
+    elif project.settings.method_source == 'master' and master is not None:
         methods.apply_master(project, master, outcome, method)
     elif method is not None:
         evidence = list(outcome.get('evidence', []))

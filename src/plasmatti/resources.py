@@ -2,10 +2,12 @@
 can run."""
 from __future__ import annotations
 
+import hashlib as _hashlib
 import tempfile as _tempfile
 from pathlib import Path as _Path
 
 DATA = _Path(__file__).resolve().parent / 'data'
+_DEMO_SUMS = None
 
 
 def data_names():
@@ -21,6 +23,14 @@ def has_data(name):
 def data_file(name):
     """The bytes of one data file."""
     return (DATA / name).read_bytes()
+
+
+def demo_checksums():
+    """SHA-256 of every file of the packaged demos, so that a demo file is known wherever it lies."""
+    global _DEMO_SUMS
+    if _DEMO_SUMS is None:
+        _DEMO_SUMS = {_hashlib.sha256(data_file(n)).hexdigest() for n in data_names() if n.startswith('demo')}
+    return _DEMO_SUMS
 
 
 def demo_folder(kind='liquid'):

@@ -82499,7 +82499,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Ca 315.887 radial": {
@@ -82510,7 +82510,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Ca 317.933 axial": {
@@ -82521,7 +82521,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Ca 317.933 radial": {
@@ -82532,7 +82532,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Na 330.237 axial": {
@@ -82543,7 +82543,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Na 330.237 radial": {
@@ -82554,7 +82554,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Na 589.592 axial": {
@@ -82565,7 +82565,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Na 589.592 radial": {
@@ -82576,7 +82576,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "P 213.617 axial": {
@@ -82587,7 +82587,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "P 213.617 radial": {
@@ -82598,7 +82598,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "P 214.914 axial": {
@@ -82609,7 +82609,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "P 214.914 radial": {
@@ -82620,7 +82620,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Si 212.412 axial": {
@@ -82631,7 +82631,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Si 212.412 radial": {
@@ -82642,7 +82642,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Si 251.611 axial": {
@@ -82653,7 +82653,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Si 251.611 radial": {
@@ -82664,7 +82664,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Sr 407.771 axial": {
@@ -82675,7 +82675,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Sr 407.771 radial": {
@@ -82686,7 +82686,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Sr 421.552 axial": {
@@ -82697,7 +82697,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Sr 421.552 radial": {
@@ -82708,7 +82708,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Zn 206.200 axial": {
@@ -82719,7 +82719,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Zn 206.200 radial": {
@@ -82730,7 +82730,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Zn 213.857 axial": {
@@ -82741,7 +82741,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       },
       "Zn 213.857 radial": {
@@ -82752,7 +82752,7 @@
         "manual_select": false,
         "enabled": true,
         "limit_kind": "LOQ",
-        "limit_source": "Built-in limit table",
+        "limit_source": "Own limit table",
         "limit_source_sha256": ""
       }
     },
@@ -82794,7 +82794,7 @@
     "method_recognition": {
       "status": "MASTER",
       "label": "Built-in limit table",
-      "source": "Built-in limit table",
+      "source": "Own limit table",
       "evidence": [
         "Unmatched explicit method ID: elements Ca+Na+P+Si+Sr+Zn"
       ],
@@ -82804,10 +82804,10 @@
       "measured_channel_count": 24,
       "candidates": [],
       "unmatched_channels": [],
-      "message": "Preference order and limits from the built-in limit table for every measured line.",
+      "message": "Preference order and limits from the own limit table for every measured line.",
       "sha256": "",
       "method_name": "",
-      "master": "built-in limit table"
+      "master": "own limit table"
     },
     "standards_recognition": {
       "recognized": 12,
@@ -82907,14 +82907,14 @@
           "Ignore": 1
         },
         "method": "Built-in limit table",
-        "method_token": "e73e63e535c5e998a8164b06e7ebaf4a8dc026eff4b7df3af53964c34f91f51f",
+        "method_token": "86883159a947600eb2dc9feb94d98e73f7e96070899c444d699316f78e9eae9d",
         "source_token": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
         "review_only": false,
         "blocks_token": "18d409136ffcb2db645d708dd8b258783db1d24aaf315646337c5872412717fe"
       }
     },
     "method_notes": [
-      "Preference order and limits: built-in limit table."
+      "Preference order and limits: own limit table."
     ],
     "method_element_order": [
       "Ca",
@@ -82938,9 +82938,9 @@
     "decision_log": [
       {
         "action": "master_table_applied",
-        "time": "2026-12-24T09:03:17.604192+00:00",
+        "time": "2026-12-24T16:56:06.260097+00:00",
         "method": "Built-in limit table",
-        "source": "Built-in limit table",
+        "source": "Own limit table",
         "status": "MASTER",
         "matched_channels": 24,
         "unmatched_channels": [],
@@ -82952,7 +82952,7 @@
       },
       {
         "action": "preparation_confirmed",
-        "time": "2026-12-24T09:03:17.737092+00:00",
+        "time": "2026-12-24T16:56:06.385631+00:00",
         "source": "CLI",
         "reason": "",
         "sample_type": "Liquid",

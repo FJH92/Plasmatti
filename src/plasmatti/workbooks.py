@@ -44,6 +44,10 @@ from . import history
 LIMIT_MEANING = {'LOQ': 'Limit of quantification', 'LOD': 'Limit of detection', 'DL': 'Detection limit'}
 
 
+def _first_lower(text):
+    return text[:1].lower() + text[1:]
+
+
 def _safe_name(text, fallback='Plasmatti run'):
     text = re.sub(r'[^\w.\- ()+]+', '_', str(text or ''), flags=re.U).strip(' ._')
     return (text or fallback)[:80]
@@ -145,7 +149,9 @@ def remarks_for(results):
     out = []
     for r in results:
         if r.category in ('attention', 'blocked'):
-            words = {'ONE_STANDARD': 'only the low standard usable, extrapolated',
+            words = {**{'MISSING_' + k: 'no reporting limit' for k in ('LOQ', 'LOD', 'DL')},
+                     'NEGATIVE': 'zero or negative result', 'MISSING_SD': 'no SD available',
+                     'ONE_STANDARD': 'only the low standard usable, extrapolated',
                      'HIGH_CORRECTED_RSD': ('imprecise' if r.correction_model == 'instrument' else
                                             'imprecise after blank subtraction') + f' (RSD above {core.CORRECTED_RSD_LIMIT:g} %)',
                      'OTHER_WAVELENGTH': f'calculated on {r.channel} (no value on the chosen wavelength)',
@@ -649,9 +655,8 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
     st = project.settings
     info = [
         ('Run / project', st.project), ('Requester', st.requester),
-        ('ICP-OES method', (('not named in the file names' if st.method == core.MASTER_NAME else st.method)
-                            + ' (preference order and limits from the '
-                            + ((project.method_recognition or {}).get('source') or core.MASTER_NAME).lower() + ')'
+        ('ICP-OES method', ((core.method_name(st) or 'not named in the file names')
+                            + ' (preference order and limits: ' + _first_lower(core.limit_table_words(project)) + ')'
                             if (project.method_recognition or {}).get('status') == 'MASTER'
                             else methods.describe_method(st.method, methods.load_library())) if st.method else ''),
         ('Sample type', st.sample_type + (f' ({st.sample_type_source})' if st.sample_type_source else ' (NOT CONFIRMED)')),
@@ -663,7 +668,7 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
         ('Outlying replicates', core.REPLICATE_RULES.get(st.replicate_rule, st.replicate_rule)
          + ('' if st.auto_filter else ' (switched off)')),
         ('Choosing the wavelength', core.channel_score_words(project, analysis)),
-        ('Preference and limits from', core.METHOD_SOURCES.get(st.method_source, st.method_source)),
+        ('Preference and limits from', core.limit_table_words(project)),
         ('How to cite Plasmatti', core.APP_CITATION_TEXT),
     ]
     if prep_status is not None and not prep_status.get('ready'):

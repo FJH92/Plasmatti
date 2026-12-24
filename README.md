@@ -29,7 +29,7 @@ Plasmatti carries out these steps through a guided wizard that needs no programm
 * identify every measurement as blank, standard, sample, or rinse, and ask numbered questions in plain sentences when it cannot
 * fill in dilutions, masses, and final volumes from sample names or the dissolution file, with their source
 * correct for drift for each sample by interpolating the blank and the standards measured before and after the samples
-* choose the emission line and view of each element with the calibration standards read back on the instrument's calibration line (default, instrument database only), or with the check standards measured before and after the samples and a built-in limit table; every line is shown with the numbers that decided the choice
+* choose the emission line and view of each element with the calibration standards read back on the instrument's calibration line (default, instrument database only), or with the check standards measured before and after the samples and the preference order of the limit table; every line is shown with the numbers that decided the choice
 * report the instrument's own results without correction, with the blanks and standards used only as a quality check, if this is chosen
 * report every dilution of a sample and mark the recommended one for each element with a star (★)
 * treat outlying replicates with Grubbs' test (default) or Dixon's Q test (both 95 %), applied once and only to results at or above the limit
@@ -41,7 +41,7 @@ Plasmatti carries out these steps through a guided wizard that needs no programm
 * export a review workbook, a report workbook, a Word report with every rule and calculation, a detailed calculations workbook, and a project file
 * calculate every reported result a second time during export, with a separate implementation of the formulas, and compare it with the program's result
 * reopen and recalculate saved projects, for example when masses or dilutions are corrected
-* use your own limit table instead of the built-in one, for one run or for every run (the built-in values are examples; see `docs/method_library.md`)
+* use your own limit table, for one run or for every run (see `docs/method_library.md`). Without it, the concentrations are calculated without reporting limits. The built-in limit table holds example values and is used only for the demos
 * run from the command line without PySide6
 * create a standalone Windows executable
 * load two built-in synthetic demonstration sessions (liquid and solid)
@@ -49,11 +49,11 @@ Plasmatti carries out these steps through a guided wizard that needs no programm
 ## Repository contents
 
 * `src/plasmatti/` – the program, as a Python package (see "Layout of the package" below)
-* `src/plasmatti/data/` – the built-in limit table, the logo, and the demonstration sessions
+* `src/plasmatti/data/` – the built-in limit table (example values, for the demos only), the logo, and the demonstration sessions
 * `tools/make_vendor_demos.py` – writes the invented demonstration exports of other instruments
 * `docs/project_file.md` – description of the project file, field by field
 * `docs/threshold_tests.md` – the thresholds of the calculation rules tested on archived instrument runs
-* `docs/method_library.md` – the built-in limit table (example values) and how to use your own
+* `docs/method_library.md` – how to use your own limit table, and what the built-in one is for
 * `examples/real/` – a real ICP-OES run (anonymised) with its processing by hand and by Plasmatti (see its README.txt)
 * `tests/` – automatic tests
 * `sample_data/` – the demonstration sessions as files: liquid, solid, and in the file layouts of other instruments (the same files are in `src/plasmatti/data`)
@@ -241,7 +241,7 @@ Choice of the emission line and view of each element (calculation rules, "How is
 Checks on each result:
 
 * **Samples measured at more than one dilution.** All dilutions are reported. Of the results inside the calibration range and above the limit, the least diluted one is compared with the next dilution. If they agree within 10 %, the less diluted one is recommended (★). If not, the comparison goes on from the more diluted one, because a matrix effect becomes weaker with dilution. A dilution can check another one only when it reads at least 25 times the limit; otherwise the recommended result is listed as not checked. When the least diluted result is below the limit, that one is recommended, because a dilution has a higher limit.
-* **Precision after blank subtraction.** A quantified result whose replicate RSD after the blank is subtracted is above 10 % needs attention. At the limit of quantification, LOQ = 10 s (Eurachem 2025, §5.3; ICH Q2(R2) §3.2.3), the RSD is about 10 %, so a result above the limit should not be less precise than that.
+* **Precision after blank subtraction.** A quantified result whose replicate RSD after the blank is subtracted is above 10 % needs attention. At the limit of quantification, LOQ = 10 s (Eurachem 2025, §5.3; ICH Q2(R2) §3.2.3), the RSD is about 10 %, so a result above the limit should not be less precise than that. A result without a limit needs attention when this RSD is above 10 % or when the result is zero or negative.
 * **Limits after a spectral-window change.** When a wavelength is worked out again from the spectra with another integration window, its reporting limit is still the one determined with the instrument's window. Its results are marked for confirming the limit (EPA 40 CFR Part 136 Appendix B and Method 6010D ask for limits determined with the same processing as the samples).
 * **Solid samples with a limit per sample.** The report shows one average limit per element when the samples' limits are close, but a result below its own sample's limit is always shown as "<" that limit.
 
@@ -262,7 +262,7 @@ Plasmatti reads the worksheet of Agilent ICP Expert (`.esws`) directly, and the 
 * **Means only.** When the export gives only the mean and standard deviation of each measurement, the replicate rules (Dixon's or Grubbs' test) cannot be applied, and each result says so. A Qtegra export gives the runs only if `ExtCal.Concentration` is exported; for the calibration blank it gives one run only, so its mean is used. Measurements without any value (empty or `N/A`) are not imported, and the import notes name them.
 * **Run design.** Standards can be measured before, between and after the samples: each sample is corrected with the standards nearest before and after it, and the samples after the last standards with those standards alone (no drift correction is then possible, and the result says so). One standard level is enough (a line through the blank and that standard), and so is one blank for the whole run (its reading is subtracted without interpolation). An element that no standard contains is not calculated, and the result says why. PerkinElmer runs keep the design checked with the laboratory's archive: standards before and after the samples.
 * **Drift solution.** A run without standards of an element (for example a Teledyne Leeman run calibrated in the instrument, whose export gives no standard concentrations) can be corrected with a drift solution: a solution of unknown, constant concentration measured again through the run. Solutions named `DRIFT` get this role; any solution can be given it in the Identification window. The instrument's own calibration is kept; each sample and blank is multiplied by the first drift reading divided by the drift reading at its position (interpolated by position between the drift readings around it), and then the blank is subtracted (Murray, Miller & Kryc 2000, ODP Technical Note 29). A drift reading that is not clearly measured (not above zero, or replicate RSD above 10 %) is not used. When no standard can choose between the wavelengths of an element, the preference order is used, or the first wavelength by name when there is none.
-* **No limit table.** When none of the measured lines is in the built-in limit table, the results are calculated without reporting limits, and each element uses its line with the best standard agreement. A limits file can be imported with the Method button.
+* **No limit table.** The limits depend on the instrument and the method, so Plasmatti does not assume them. Without your own limit table, the results are calculated without reporting limits. None of them is reported as "<", each one has the status "no reporting limit", the test for outlying replicates is not applied, and each element uses its line with the best standard agreement. In step 4, "Add your limit table" uses a table for this run or for every run, and "Save an empty table" writes one with the lines of the run to fill in.
 * **Dilution check.** An export usually gives one concentration per measurement, so Plasmatti cannot check that the instrument did not already apply a dilution or a weight; the import notes say so. The export should hold the concentration in the measured solution.
 
 ### Plasmatti's own CSV format
