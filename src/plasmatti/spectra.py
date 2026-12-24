@@ -659,7 +659,7 @@ def instrument_calibration(path, key):
     """The instrument's own calibration of one day, as stored in the instrument database: for every
     wavelength the standards (concentration and corrected intensity, and whether the instrument used them)
     and the stored straight line, intensity = K1 + K2 x concentration, with its correlation coefficient.
-    Only shown to the analyst (Advanced tools); Plasmatti's results never use it. A wavelength calibrated
+    Shown to the analyst (Advanced tools) and used to choose the wavelengths (calibration_readback). A wavelength calibrated
     more than once that day has one entry per calibration, in time order. 'samples': the day's sample
     measurements on that calibration (measurement, name, concentration and corrected intensity). 'left_out':
     calibration solutions measured for that calibration that the instrument did not use because of an error
@@ -722,3 +722,20 @@ def instrument_calibration(path, key):
                         'samples': sorted(on_curve.get(c['CalibCurveIndex'], []), key=lambda x: x['measurement']),
                         'left_out': left_out, 'messages': messages})
     return sorted(out, key=lambda c: (c['channel'], c['time'] or _dt.datetime.min))
+
+
+def calibration_readback(path, key):
+    """The calibration standards of one day read back on the instrument's own lines, for choosing the wavelengths:
+    {wavelength: [[concentration, read-back concentration], and so on]}, without the blank and without
+    standards the instrument did not use. A wavelength without a straight line that rises has no entry. When a
+    wavelength was calibrated more than once that day, the calibration used for most of the measurements is taken."""
+    best = {}
+    for curve in instrument_calibration(path, key):
+        check = calibration_check(curve)
+        points = [[row['conc'], row['back']] for row in check['rows'] if row['conc'] and row['back'] is not None]
+        if check['no_line'] or not points or not (curve.get('slope') or 0) > 0:
+            continue
+        measured = len(curve.get('samples') or [])
+        if curve['channel'] not in best or measured > best[curve['channel']][0]:
+            best[curve['channel']] = (measured, points)
+    return {channel: points for channel, (_, points) in best.items()}

@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -55,6 +56,21 @@ class LineNames(unittest.TestCase):
 
 
 class QtegraLayout(unittest.TestCase):
+    def test_internal_standard_in_percent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = qtegra_like(tmp)
+            rows = [r.split(';') for r in path.read_text(encoding='utf-8').split('\n')]
+            for k, extra in enumerate((['ExtCal.Average'], [''], ['Sc 424.683 {79} (Axial)'], ['Y (%)'])):
+                rows[k] += extra
+            for r in rows[4:]:
+                r.append('101.2')
+            path.write_text('\n'.join(';'.join(r) for r in rows), encoding='utf-8')
+            imported, _ = P.parse_vendor_table(path)
+        self.assertFalse(imported.solid_calibrated)
+        self.assertNotIn('Sc 424.683 axial', {r.channel for r in imported.readings})
+        self.assertTrue(any('internal standards' in w for w in imported.warnings))
+        self.assertAlmostEqual({(r.sequence, r.channel): r.instrument_mean for r in imported.readings}[(4, 'Ca 317.933 radial')], 12.5)
+
     def test_read(self):
         with tempfile.TemporaryDirectory() as tmp:
             imported, standards = P.parse_vendor_table(qtegra_like(tmp))
@@ -144,6 +160,130 @@ class LongLayout(unittest.TestCase):
         self.assertIn('[Plasmatti normalized CSV]', notes[0])
 
 
+class UnitGivenByTheUser(unittest.TestCase):
+    """An export without any unit, as some Teledyne Leeman Prodigy exports (invented values)."""
+    LONG = ('Sample ID,Line,Conc.,Intensity,Units\nA - 1,Ca 317.933,2.0,10, \nA - 2,Ca 317.933,4.0,20, \n'
+            'A - 3,Ca 317.933,3.0,15, \n')
+
+    def write(self, folder, text, name='export.csv'):
+        path = Path(folder) / name
+        path.write_text(text, encoding='utf-8')
+        return path
+
+    def test_the_unit_is_asked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(P.VendorUnitMissing) as caught:
+                P.load_files([str(self.write(tmp, self.LONG))])
+        self.assertIn('export.csv', str(caught.exception))
+        self.assertEqual(caught.exception.examples[0], ('A - 1', 'Ca 317.933 unknown', '2.0'))
+
+    def test_the_unit_given_is_used_and_noted(self):
+        for unit, factor in (('mg/L', 1.0), ('µg/L', 1e-3), ('ng/L', 1e-6), ('µmol/L', 40.078e-3), ('mmol/L', 40.078)):
+            with tempfile.TemporaryDirectory() as tmp:
+                readings, notes = P.load_files([str(self.write(tmp, self.LONG))], unit=unit)
+            self.assertEqual(len(readings), 1, unit)
+            for got, value in zip(readings[0].replicates, (2.0, 4.0, 3.0)):
+                self.assertAlmostEqual(got, value * factor, places=12, msg=unit)
+            self.assertTrue(any(f'gave the unit {unit}' in n for n in notes), notes)
+
+    def test_a_run_that_was_not_calibrated_is_refused(self):
+        text = self.LONG.replace('2.0', '0.0000').replace('4.0', '0.0000').replace('3.0', '0.0000')
+        with tempfile.TemporaryDirectory() as tmp:
+            for unit in (None, 'mg/L'):
+                with self.assertRaisesRegex(ValueError, 'every concentration in this export is zero') as caught:
+                    P.load_files([str(self.write(tmp, text))], unit=unit)
+                self.assertNotIsInstance(caught.exception, P.VendorUnitMissing)
+
+    def test_a_unit_of_the_solid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            details = {}
+            readings, _ = P.load_files([str(self.write(tmp, self.LONG))], unit='wt%', details=details)
+        self.assertTrue(details['solid_calibrated'])
+        self.assertAlmostEqual(readings[0].instrument_mean, 30000.0)
+
+    def test_no_unit_column_and_a_wide_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write(tmp, 'Sample,Element,Concentration\nA,Ca 317.933,1.0\n')
+            with self.assertRaises(P.VendorUnitMissing):
+                P.parse_vendor_table(path)
+            self.assertAlmostEqual(P.parse_vendor_table(path, unit='µg/L')[0].readings[0].instrument_mean, 1e-3)
+            wide = qtegra_like(tmp)
+            wide.write_text(wide.read_text(encoding='utf-8').replace('Y (ppb)', ''), encoding='utf-8')
+            with self.assertRaises(P.VendorUnitMissing) as caught:
+                P.parse_vendor_table(wide)
+            self.assertEqual(caught.exception.examples[0][0], 'BLANK')
+            got, standards = P.parse_vendor_table(wide, unit='µg/L')
+            self.assertAlmostEqual({(r.sequence, r.channel): r for r in got.readings}[(2, 'Ca 317.933 radial')].instrument_mean, 1.001)
+            self.assertEqual(standards[2]['Ca'], 1.0)
+
+    def test_the_units_of_the_export_come_first(self):
+        text = self.LONG.replace('10, ', '10,ppb').replace('20, ', '20,ppb').replace('15, ', '15,ppb')
+        with tempfile.TemporaryDirectory() as tmp:
+            readings, notes = P.load_files([str(self.write(tmp, text))], unit='mg/L')
+        self.assertAlmostEqual(readings[0].instrument_mean, 3e-3)
+        self.assertTrue(any('is not used' in n for n in notes))
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, 'not a unit Plasmatti can convert'):
+                P.parse_vendor_table(self.write(tmp, self.LONG), unit='cps')
+
+    def test_command_line(self):
+        rows = ''.join(f'{name} - {i},Ca 317.933,{v},10, \n' for name, v in
+                       (('Blank', 0.1), ('Std 1000 ppb', 1000), ('River', 500), ('Blank', 0.1), ('Std 1000 ppb', 1000))
+                       for i in (1, 2, 3))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write(tmp, 'Sample ID,Line,Conc.,Intensity,Units\n' + rows)
+            command = COMMAND + ['analyze', '--replicates', str(path), '--output', str(Path(tmp) / 'out')]
+            without = subprocess.run(command, capture_output=True, text=True, env=COMMAND_ENV)
+            self.assertNotEqual(without.returncode, 0)
+            self.assertIn('--unit', without.stderr)
+            given = subprocess.run(command + ['--unit', 'µg/L'], capture_output=True, text=True, env=COMMAND_ENV)
+            self.assertNotIn('unit of the concentrations is not given', given.stderr)
+
+    def test_the_window_asks_and_never_chooses_itself(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QPushButton
+        app = QApplication.instance() or QApplication([])
+        from plasmatti.gui import widgets
+        seen = {}
+
+        def answer(choose):
+            dialog = next(w for w in app.topLevelWidgets() if isinstance(w, QDialog) and w.isVisible())
+            use = next(b for b in dialog.findChildren(QPushButton) if b.text() == 'Use this unit')
+            seen['enabled before'] = use.isEnabled()
+            if not choose:
+                dialog.reject()
+                return
+            box = dialog.findChild(QComboBox)
+            box.setCurrentIndex(box.findData('µg/L'))
+            seen['enabled after'] = use.isEnabled()
+            use.click()
+        QTimer.singleShot(50, lambda: answer(True))
+        self.assertEqual(widgets.ask_export_unit(None, 'export.csv', [('A', 'Ca 317.933 unknown', '2.0')]), 'µg/L')
+        self.assertEqual((seen['enabled before'], seen['enabled after']), (False, True))
+        QTimer.singleShot(50, lambda: answer(False))
+        self.assertIsNone(widgets.ask_export_unit(None, 'export.csv', []))
+
+
+class LineWithoutStandards(unittest.TestCase):
+    """A run that is corrected with a drift solution only (invented values)."""
+    def test_a_line_that_cannot_give_results_is_not_chosen(self):
+        order = [('Blank', 0.0), ('DRIFT', 10.0), ('River', 5.0), ('Lake', 4.0), ('DRIFT', 10.0), ('Blank', 0.0)]
+        rows = ['Sample ID,Line,View,Conc.,Units,Run']
+        for n, (name, c) in enumerate(order, 1):
+            reps = {'Ba 230.424': 'OR' if c else '0', 'Ba 455.403': '0' if name == 'DRIFT' else c, 'Ba 493.409': c + 0.001}
+            rows += [f'{name},{line},Axial,{v},ppm,{n}' for line, v in reps.items()]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'drift.csv'
+            path.write_text('\n'.join(rows) + '\n', encoding='utf-8')
+            details = {}
+            readings, notes = P.load_files([str(path)], details=details)
+        project = P.make_project(readings, ['drift.csv'], warnings=notes, source_comparison=details)
+        P.inspect_run(project)
+        chosen, _, warnings = P.choose_channels(project)
+        self.assertEqual(chosen['Ba'], 'Ba 493.409 axial')      # by name alone it would be 230.424, which is over the range
+        self.assertTrue(any('clear drift reading' in w for w in warnings))
+
+
 class AgilentLayout(unittest.TestCase):
     """Columns as in an Agilent ICP Expert detailed export (invented values)."""
     HEADER = ('Label,Type,Date Time,Element,Element Label,Flags,Unadjusted Data,Concentration,Unit,Intensity,'
@@ -198,8 +338,43 @@ class AgilentLayout(unittest.TestCase):
                 'River,Sample,1/1/2026 10:00,Ba 455.403,Ba,,2,2,ppm,100,-,-,-,-,-,Sc (361.383 nm),3,2,2,2\n')
         with tempfile.TemporaryDirectory() as tmp:
             imported, _ = P.parse_vendor_table(self.write(tmp, body))
-        self.assertEqual([x.instrument_mean for x in imported.readings], [1.0])
-        self.assertTrue(any('appear more than once' in w for w in imported.warnings))
+        self.assertEqual({x.channel: x.instrument_mean for x in imported.readings},
+                         {'Ba 455.403 unknown': 1.0, 'Ba 455.403 unknown (line 2)': 2.0})
+        self.assertTrue(any('measured more than once' in w and 'Sc 424.682 and Sc 361.383' in w for w in imported.warnings))
+
+    def test_one_solution_without_the_second_line_is_refused(self):
+        body = ('A,Sample,1/1/2026 10:00,Ba 455.403,Ba,,1,1,ppm,100,-,-,-,-,-,-,3,1,1,1\n'
+                'A,Sample,1/1/2026 10:00,Ba 455.403,Ba,,2,2,ppm,100,-,-,-,-,-,-,3,2,2,2\n'
+                'B,Sample,1/1/2026 10:02,Ba 455.403,Ba,,2,2,ppm,100,-,-,-,-,-,-,3,2,2,2\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, 'cannot tell these lines apart'):
+                P.parse_vendor_table(self.write(tmp, body))
+
+    def test_the_dilution_written_in_the_export(self):
+        # a blank near zero: its rounded numbers fit many factors, and the export says 10
+        body = ('Blank,Sample,1/1/2026 10:00,Ca 317.933,Ca,,0.02,0.16,ppm,100,-,-,1,1,10,-,3,0.02,0.20,0.26\n'
+                'Zero,Sample,1/1/2026 10:02,Ca 317.933,Ca,,0.00,0.00,ppm,100,-,-,1,1,10,-,3,0.01,0.00,-0.01\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            imported, _ = P.parse_vendor_table(self.write(tmp, body))
+        first, second = imported.readings
+        for got, want in zip(first.replicates + second.replicates, (0.002, 0.02, 0.026, 0.001, 0.0, -0.001)):
+            self.assertAlmostEqual(got, want)
+        self.assertEqual(first.instrument_mean, 0.02)
+
+    def test_no_time_and_a_line_measured_twice(self):
+        # eight columns, as in a short export: the block of lines repeats, also for a solution measured twice in a row
+        head = 'Label,Type,Element,Element Label,Concentration,Unit,Intensity,Replicates\n'
+        names = ['Blank', 'River', 'River', 'Lake']
+        body = ''.join(f'{n},Sample,{line},X,{i + k / 10},ppm,1,3\n' for i, n in enumerate(names, 1)
+                       for k, line in enumerate(('Ba 455.403', 'Ba 455.403', 'Ca 317.933')))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'short.csv'
+            path.write_text(head + body, encoding='utf-8')
+            imported, _ = P.parse_vendor_table(path)
+        got = {(r.sequence, r.channel): (r.sample_id, r.instrument_mean) for r in imported.readings}
+        self.assertEqual(len({r.sequence for r in imported.readings}), 4)
+        self.assertEqual(got[(3, 'Ba 455.403 unknown (line 2)')], ('River', 3.1))
+        self.assertEqual(got[(4, 'Ca 317.933 unknown')], ('Lake', 4.2))
 
     def test_concentrations_in_the_solid(self):
         body = ('Rock,Sample,1/1/2026 10:00,Al 308.215,Al,,13.1,13.1,%,100,-,-,1,1,1,-,3,13,13.2,13.1\n'

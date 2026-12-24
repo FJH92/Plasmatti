@@ -15,6 +15,7 @@ import unicodedata
 
 from . import tables
 from . import core
+from . import icp_expert
 
 
 # --------------------------------------------------------------------------
@@ -202,6 +203,78 @@ def read_spreadsheet_ml(path):
     return rows
 
 
+def numbered_channel(channel, number):
+    """The name of the second, third and later measurement of the same emission line: "Fe 239.563 axial (line 2)"."""
+    return channel if number == 1 else f'{channel} (line {number})'
+
+
+def repeated_lines_note(twins):
+    """The import note on lines measured more than once; twins: {channel: [internal standard of each, or '']}."""
+    several = {c: v for c, v in twins.items() if len(v) > 1}
+    parts = [f'{c} ({len(v)} times' + (', with the internal standards ' + ' and '.join(v) if len(set(v)) > 1 and all(v) else '')
+             + ')' for c, v in sorted(several.items())]
+    return ('These emission lines are measured more than once in every solution (for example in two views or with two internal '
+            'standards). Plasmatti keeps each of them as a line of its own and numbers them in the order of the file: '
+            + ', '.join(parts) + '.')
+
+
+def _solution_blocks(rows, profile):
+    """Which row starts a solution, for a table without a time, a run number or a replicate number: a set of row numbers,
+    or None when the rows do not show it. The export writes the same lines in the same order for every solution, so
+    the rows with one name hold this block once, or more times when the solution was measured again directly after."""
+    cols = profile['columns']
+    groups = []
+    for r in range(profile['first_data_row'], len(rows)):
+        row = rows[r]
+        label, line = (_cell_text(row[cols[f]]) if cols[f] < len(row) else '' for f in ('label', 'line'))
+        if not label and not line:
+            continue
+        if cols.get('wavelength') is not None and cols['wavelength'] < len(row):
+            line += ' ' + _cell_text(row[cols['wavelength']])
+        if cols.get('view') is not None and cols['view'] < len(row):
+            line += ' ' + _cell_text(row[cols['view']])
+        if not groups or groups[-1][0] != label:
+            groups.append((label, []))
+        groups[-1][1].append((r, line))
+    if not groups:
+        return None
+    block = min(([x for _, x in g] for _, g in groups), key=len)
+    for size in range(1, len(block) + 1):                    # a solution measured twice in a row, everywhere
+        if len(block) % size == 0 and block == block[:size] * (len(block) // size):
+            block = block[:size]
+            break
+    starts = set()
+    for _, group in groups:
+        found = [x for _, x in group]
+        if len(found) % len(block) or found != block * (len(found) // len(block)):
+            return None
+        starts.update(group[i][0] for i in range(0, len(group), len(block)))
+    return starts
+
+
+def _internal_standard_lines(rows, profile):
+    """Lines of a Qtegra export that are internal standards: the other lines have a concentration in the solution, and
+    these have a percentage (the recovery) and no standard concentration. They are not results."""
+    q, u, names = profile.get('quantity_row'), profile.get('unit_row'), profile.get('quantities') or {}
+    if q is None or u is None or names.get('mean') != QTEGRA_QUANTITIES['mean']:
+        return set()
+    percent, solution, with_standard = set(), set(), set()
+    for c, cell in enumerate(rows[profile['line_row']]):
+        channel = vendor_channel(cell)
+        if channel is None or c >= len(rows[q]) or c >= len(rows[u]):
+            continue
+        what, unit = _cell_text(rows[q][c]), _cell_text(rows[u][c])
+        if what == names['mean']:
+            if vendor_solid_unit(unit) in ('%', 'wt%'):
+                percent.add(channel)
+            elif vendor_unit_known(unit):
+                solution.add(channel)
+        elif what == names.get('nominal') and any(_cell_text(r[c]) for r in rows[profile['first_data_row']:] if c < len(r)):
+            with_standard.add(channel)
+    elements = {c.split()[0] for c in solution} | {c.split()[0] for c in with_standard}
+    return {c for c in percent if c.split()[0] in INTERNAL_STANDARD_ELEMENTS and c.split()[0] not in elements} if solution else set()
+
+
 def read_vendor_table(path):
     """The first sheet of a workbook (also an Excel 2003 XML workbook), or a CSV or text file (separator and
     encoding found from the file), as rows of cell texts. Numbers in a workbook are kept as numbers."""
@@ -263,6 +336,8 @@ def _vendor_decimal(rows, first):
     return 'comma' if comma and not dot else 'dot'
 
 
+# Elements that are commonly added as internal standards.
+INTERNAL_STANDARD_ELEMENTS = {'Sc', 'Y', 'In', 'Yb', 'Lu', 'Rh', 'Eu', 'Tb', 'Be', 'Ga', 'Ge', 'Cs', 'Sb'}
 QTEGRA_QUANTITIES = {'mean': 'ExtCal.Average', 'sd': 'ExtCal.STD', 'rsd': 'ExtCal.RSD',
                      'nominal': 'ExtCal.StandardConcentration', 'rep': 'ExtCal.Concentration',
                      'calibration': 'MeasuredConcentration.Average'}
@@ -321,7 +396,8 @@ def detect_vendor_profile(rows):
             columns = {'label': at['label'], 'type': at['type'], 'line': at['element'], 'view': at.get('elementlabel'),
                        'mean': at['concentration'], 'calibration': at['unadjusteddata'], 'unit': at['unit'],
                        'sd': at.get('concentrationsd'), 'rsd': at.get('concentration%rsd', at.get('concentrationprsd')),
-                       'time': at.get('datetime')}
+                       'time': at.get('datetime'), 'weight': at.get('weight'), 'volume': at.get('volume'),
+                       'dilution': at.get('dilution'), 'internal_standard': at.get('internalstandard')}
             return {'name': 'Agilent ICP Expert export', 'version': VENDOR_PROFILE_VERSION, 'layout': 'long',
                     'header_row': r, 'first_data_row': r + 1,
                     'columns': {k: v for k, v in columns.items() if v is not None},
@@ -370,7 +446,7 @@ def _vendor_solutions_wide(rows, profile, decimal, problems):
     empty = []                                # measurements without any value
     for c, cell in enumerate(rows[line_row]):
         channel = vendor_channel(cell)
-        if channel is None:
+        if channel is None or channel in profile.get('_leave_out', ()):
             continue
         quantity = _cell_text(rows[q_row][c]) if q_row is not None and c < len(rows[q_row]) else None
         field_ = next((f for f, name in quantities.items() if name is None or name == quantity), None)
@@ -403,6 +479,8 @@ def _vendor_solutions_wide(rows, profile, decimal, problems):
         for c, channel in columns.get(field_, {}).items():
             if factors.get(c) is None:
                 unit = _cell_text(rows[unit_row][c]) if unit_row is not None and c < len(rows[unit_row]) else ''
+                if not unit and not any(x is not None for x in factors.values()):
+                    raise VendorUnitMissing(None, _unit_examples_wide(rows, profile, columns['mean']))
                 raise ValueError(f'{channel}: ' + _vendor_unit_problem(unit, None))
     solutions = {}
     for r in range(profile['first_data_row'], len(rows)):
@@ -458,6 +536,19 @@ def _vendor_solutions_wide(rows, profile, decimal, problems):
     return solutions
 
 
+def _unit_examples_wide(rows, profile, mean_columns):
+    """The first concentrations of a wide table, as (solution, line, exported text), shown when the unit is asked."""
+    found = []
+    for row in rows[profile['first_data_row']:]:
+        label = _cell_text(row[profile['label_col']]) if profile['label_col'] < len(row) else ''
+        for c, channel in mean_columns.items():
+            if label and c < len(row) and re.search('[1-9]', _cell_text(row[c])):
+                found.append((label, channel, _cell_text(row[c])))
+                if len(found) == 6:
+                    return found
+    return found
+
+
 def _vendor_unit_problem(unit, row_number, solid=False):
     """The message for a unit Plasmatti cannot turn into mg/L of the measured solution (or mg/kg of the solid)."""
     where = f'Row {row_number}: ' if row_number else ''
@@ -494,7 +585,10 @@ def _vendor_solutions_long(rows, profile, decimal, problems):
     header = rows[profile['header_row']]
     header_unit = {f: _cell_text(header[c]) for f, c in cols.items() if c is not None and c < len(header)}
     solutions, current, seen_lines, converted = {}, None, set(), set()
-    repeated, no_unit = {}, {}
+    twins, no_unit, examples, values_without_unit = {}, {}, [], set()
+    timed = any(_cell_text(get(row, f)) for row in rows[profile['first_data_row']:] for f in ('sequence', 'time', 'replicate'))
+    starts = None if timed else _solution_blocks(rows, profile)
+    block_number, count_key, counted = 0, None, defaultdict(int)
     for r in range(profile['first_data_row'], len(rows)):
         row = rows[r]
         label = _cell_text(get(row, 'label'))
@@ -511,23 +605,39 @@ def _vendor_solutions_long(rows, profile, decimal, problems):
             problems.append(f'Row {r + 1}: "{line_text}" is not recognised as an emission line; the row is not used.')
             continue
         unit = _cell_text(get(row, 'unit')) or unit_text
-        if unit.casefold() in skip_units:
-            continue
-        if not unit and 'unit' in cols and not (header_unit.get('mean') and vendor_unit_known(header_unit.get('mean'))):
-            # a line without a unit (Teledyne Leeman exports leave it empty on lines that were not reported):
-            # its concentration cannot be read, so the line is left out
-            no_unit.setdefault(channel, r + 1)
-            continue
         replicate = _cell_text(get(row, 'replicate'))
         seq_text = _cell_text(get(row, 'sequence'))
         key = seq_text or (label, _cell_text(get(row, 'time')))
         has_key = bool(seq_text or _cell_text(get(row, 'time')))
-        new = (current is None or key != solutions[current]['key']
-               or (not has_key and channel in seen_lines and not replicate))
-        if not new and has_key and channel in seen_lines and not replicate:
-            # the same line twice in one solution (for example with two internal standards): the first row is used
-            repeated[channel] = repeated.get(channel, 0) + 1
+        if starts is not None:
+            if r in starts:
+                block_number += 1
+            key = block_number
+        if key != count_key:
+            count_key, counted = key, defaultdict(int)
+        if unit.casefold() in skip_units:
             continue
+        if not replicate and (has_key or starts is not None):
+            # the same line again in one solution (another view that the export does not name, or another internal
+            # standard) is a line of its own; the order of the lines is the same in every solution
+            counted[channel] += 1
+            reference = _cell_text(get(row, 'internal_standard'))
+            known = twins.setdefault(channel, [])
+            if len(known) < counted[channel]:
+                known.append('' if reference in ('', '-') else re.sub(r'\s*nm\b|[()]', '', reference))
+            channel = numbered_channel(channel, counted[channel])
+        if not unit and 'unit' in cols and not (header_unit.get('mean') and vendor_unit_known(header_unit.get('mean'))):
+            # a line without a unit (Teledyne Leeman exports leave it empty on lines that were not reported):
+            # its concentration cannot be read, so the line is left out
+            no_unit.setdefault(channel, r + 1)
+            text = _cell_text(get(row, 'mean'))
+            if re.search('[1-9]', text):
+                values_without_unit.add(channel)
+            if len(examples) < 6 and re.search('[1-9]', text):
+                examples.append((label, channel, text))
+            continue
+        new = (current is None or key != solutions[current]['key']
+               or (starts is None and not has_key and channel in seen_lines and not replicate))
         if new:
             current = len(solutions) + 1
             seen_lines = set()
@@ -542,12 +652,17 @@ def _vendor_solutions_long(rows, profile, decimal, problems):
                 position = seq
             solutions[current] = {'label': label, 'sequence': seq, 'position': position, 'lines': {}, 'key': key,
                                   'row': r + 1}
+            factor = _explicit_factor([get(row, f) for f in ('weight', 'volume', 'dilution')], decimal)
+            if factor is not None:
+                solutions[current]['factor'] = factor
         seen_lines.add(channel)
         line = solutions[current]['lines'].setdefault(channel, {})
         is_standard = bool(standard_types) and _cell_text(get(row, 'type')).casefold() in standard_types
 
         def factor_for(f, element=channel.split()[0], solid=bool(profile.get('_solid'))):
             factor = vendor_unit_factor(header_unit.get(f), element, solid) or vendor_unit_factor(unit, element, solid)
+            if factor is None and not unit:
+                raise VendorUnitMissing(None, [(label, channel, _cell_text(get(row, 'mean')))])
             if factor is None:
                 raise ValueError(_vendor_unit_problem(unit, r + 1, solid))
             if not solid and vendor_unit_factor(header_unit.get(f)) is None and vendor_unit_factor(unit) is None:
@@ -594,15 +709,49 @@ def _vendor_solutions_long(rows, profile, decimal, problems):
                 line.setdefault('reps', []).append(value * factor_for('mean'))
     if converted:
         problems.append(_molar_note(converted))
-    if repeated:
-        problems.append('These lines appear more than once in the same solution (for example measured with two internal '
-                        'standards); the first row of each is used: ' + ', '.join(sorted(repeated)) + '.')
+    if any(len(v) > 1 for v in twins.values()):
+        measured = {ch for s in solutions.values() for ch in s['lines']}
+        problems.append(repeated_lines_note({c: v for c, v in twins.items() if numbered_channel(c, 2) in measured}))
+        _check_repeated_lines(solutions, twins)
     if no_unit and not solutions:
-        raise ValueError(_vendor_unit_problem('', min(no_unit.values()), bool(profile.get('_solid'))))
+        raise VendorUnitMissing(None, examples)
     if no_unit:
-        problems.append('These lines have no unit in the export, so their concentrations are not imported: '
-                        + ', '.join(sorted(no_unit)) + '.')
+        empty = sorted(set(no_unit) - values_without_unit)
+        if empty:
+            problems.append('These lines have no unit and only zeros as concentrations in the export (they were not calibrated '
+                            'in the instrument software), so they are not imported: ' + ', '.join(empty) + '.')
+        if values_without_unit:
+            problems.append('These lines have concentrations but no unit in the export, so Plasmatti cannot use them: '
+                            + ', '.join(sorted(values_without_unit)) + '. If you need them, give them a unit in the instrument '
+                            'software and export the run again.')
     return solutions
+
+
+def _explicit_factor(cells, decimal):
+    """The dilution the export gives for a solution, when its weight and volume are 1 or not given; otherwise None."""
+    values = []
+    for cell in cells:
+        try:
+            values.append(_vendor_number(cell, decimal))
+        except ValueError:
+            return None
+    weight, volume, dilution = values
+    if dilution is None or dilution <= 0 or weight not in (None, 1.0) or volume not in (None, 1.0):
+        return None
+    return dilution
+
+
+def _check_repeated_lines(solutions, twins):
+    """Lines measured more than once are told apart by their order, so every solution must have all of them."""
+    for base, known in twins.items():
+        names = [numbered_channel(base, k + 1) for k in range(len(known))]
+        if len(names) < 2:
+            continue
+        for s in solutions.values():
+            present = [n for n in names if n in s['lines']]
+            if present and len(present) < len(names):
+                raise ValueError(f'{s["label"]}: {base} is given {len(present)} time(s) for this solution and {len(names)} times '
+                                 'for others, so Plasmatti cannot tell these lines apart. Export all lines of all solutions.')
 
 
 def _molar_note(elements):
@@ -655,11 +804,31 @@ def _join_name_replicates(solutions, problems):
     return {k: s for k, s in enumerate(out, 1)}
 
 
-def parse_vendor_table(path, profile=None):
+def parse_vendor_table(path, profile=None, unit=None):
     """Readings from another instrument's export. Returns (Imported, standards): standards is {sequence: {element:
     nominal mg/L}} when the export gives the standards' concentrations (the repeats of a standard with the same
-    name get the same values). Raises VendorLayoutUnknown when the layout is not recognised and no profile is given."""
+    name get the same values). Raises VendorLayoutUnknown when the layout is not recognised and no profile is given.
+
+    unit: the unit of the concentrations as given by the user. It is used only when the export gives no unit at all;
+    without it, such an export raises VendorUnitMissing, and the user is asked."""
+    if unit and not (vendor_unit_known(unit) or vendor_solid_unit(unit)):
+        raise ValueError(f'"{unit}" is not a unit Plasmatti can convert. Use one of these: '
+                         + ', '.join(u for u, _ in UNITS_TO_CHOOSE) + '.')
     rows = read_vendor_table(path)
+    if unit:
+        chosen = profile or detect_vendor_profile(rows)
+        if chosen is None:
+            raise VendorLayoutUnknown(path, rows)
+        try:
+            got, standards = parse_vendor_table(path, chosen)
+        except VendorUnitMissing:
+            got, standards = parse_vendor_table(path, {**chosen, 'default_unit': unit})
+            got.warnings.insert(0, f'The export gives no unit for the concentrations. The user gave the unit {unit} at the '
+                                   'import, and all concentrations of the export are read in this unit.')
+        else:
+            got.warnings.insert(0, f'The unit given at the import ({unit}) is not used, because the export gives its own '
+                                   'units.')
+        return got, standards
     if not rows:
         raise ValueError(f'{Path(path).name}: the file is empty.')
     profile = profile or detect_vendor_profile(rows)
@@ -668,6 +837,7 @@ def parse_vendor_table(path, profile=None):
     decimal = profile.get('decimal') or _vendor_decimal(rows, profile.get('first_data_row', 0))
     problems = []
     profile = dict(profile)
+    profile['_leave_out'] = _internal_standard_lines(rows, profile) if profile['layout'] == 'wide' else set()
     solid = profile.get('solid')
     if solid is None:
         # Concentrations in the solid (%, mg/kg): the instrument was calibrated with solid reference materials, and
@@ -680,15 +850,28 @@ def parse_vendor_table(path, profile=None):
             u, q = profile.get('unit_row'), profile.get('quantity_row')
             mean_name = (profile.get('quantities') or {}).get('mean')
             cells = [rows[u][c] for c in range(len(rows[u]))
-                     if mean_name is None or (q is not None and c < len(rows[q]) and _cell_text(rows[q][c]) == mean_name)
+                     if (mean_name is None or (q is not None and c < len(rows[q]) and _cell_text(rows[q][c]) == mean_name))
+                     and not (c < len(rows[profile['line_row']])
+                              and vendor_channel(rows[profile['line_row']][c]) in profile['_leave_out'])
                      ] if u is not None else []
         solid = any(vendor_solid_unit(_cell_text(x)) for x in cells) or bool(vendor_solid_unit(profile.get('default_unit')))
     profile['_solid'] = bool(solid)
     if solid:
         problems.append('The export gives concentrations in the solid sample (the instrument was calibrated with solid '
                         'reference materials). They are used in mg/kg as they are: no mass or volume is applied.')
-    solutions = (_vendor_solutions_wide if profile['layout'] == 'wide' else _vendor_solutions_long)(
-        rows, profile, decimal, problems)
+    try:
+        solutions = (_vendor_solutions_wide if profile['layout'] == 'wide' else _vendor_solutions_long)(
+            rows, profile, decimal, problems)
+    except VendorUnitMissing as exc:
+        if _only_zero_concentrations(path, profile):
+            raise ValueError(f'{Path(path).name}: every concentration in this export is zero and has no unit, so the '
+                             'instrument software has not calculated concentrations for this run (it was not calibrated '
+                             'there). Calibrate the run in the instrument software and export it again.') from None
+        raise VendorUnitMissing(path, exc.examples) from None
+    if profile['_leave_out']:
+        problems.append('These lines are given in percent and without a standard concentration, while the others are '
+                        'concentrations in the solution. They are taken as internal standards and are not imported: '
+                        + ', '.join(sorted(profile['_leave_out'])) + '.')
     if not solutions:
         raise ValueError(f'{Path(path).name}: no measurement rows were found below the headers.')
     if profile.get('join_name_replicates', True):
@@ -698,6 +881,21 @@ def parse_vendor_table(path, profile=None):
         for i, s in enumerate(solutions.values(), 1):          # repeated run numbers: the order in the file is used
             s['sequence'] = s['position'] = i
         problems.append('The run numbers in the export repeat, so the order of the rows is used as the run order.')
+    return _imported(path, solutions, problems, profile.get('name') or 'Export of another instrument', bool(profile.get('_solid')))
+
+
+def parse_worksheet(path):
+    """Readings from an Agilent ICP Expert worksheet (.esws): (Imported, standards), as parse_vendor_table."""
+    solutions, problems, solid = icp_expert.read_solutions(path)
+    if solid:
+        problems.insert(0, 'The worksheet gives concentrations in the solid sample (the instrument was calibrated with solid '
+                           'reference materials). They are used in mg/kg as they are: no mass or volume is applied.')
+    problems.insert(0, 'The results are read from the worksheet as ICP Expert saved them.')
+    return _imported(path, solutions, problems, icp_expert.FORMAT_NAME, solid)
+
+
+def _imported(path, solutions, problems, source, solid):
+    """The readings and the standards' concentrations from the solutions of a table or a worksheet."""
     readings, standards, by_name = [], {}, {}
     calibration = [s for s in solutions.values() if s.get('instrument_calibration')]
     for s in calibration:
@@ -756,10 +954,26 @@ def parse_vendor_table(path, profile=None):
     if means_only:
         warnings.append('The export gives means and standard deviations, not the single replicates, so the replicate '
                         'rules (such as Dixon\'s Q test) cannot be applied; the instrument\'s mean is used.')
-    got = importers.Imported(sorted(readings, key=lambda r: (r.sequence, r.channel)), warnings,
-                   profile.get('name') or 'Export of another instrument')
-    got.solid_calibrated = bool(profile.get('_solid'))
+    got = importers.Imported(sorted(readings, key=lambda r: (r.sequence, r.channel)), warnings, source)
+    got.solid_calibrated = solid
     return got, standards
+
+
+def factor_note(k, exported):
+    """The note on a result whose measurement was multiplied by the instrument's own factor k."""
+    return (f'The instrument multiplied this measurement by {k:.4g} (the weight, volume and dilution set in '
+            'the instrument). Plasmatti uses the concentration in the measured solution '
+            + (f'and the replicates divided by {k:.4g}; the exported replicates are rounded, so their spread is approximate. '
+               if exported else 'of every replicate. ')
+            + 'Enter the dilution of this sample in step 3.')
+
+
+def factors_note(scaled, where=''):
+    """The import note on the measurements the instrument multiplied by a factor; scaled: {name: factor}."""
+    return ('The instrument applied a weight, volume or dilution factor to these measurements: '
+            + ', '.join(f'{name} \u00d7 {k:.4g}' for name, k in scaled.items())
+            + f'. Plasmatti uses their concentrations in the measured solution{where}, like those of the blanks and standards. '
+            'Enter their dilutions in step 3.')
 
 
 def _to_measured_solution(solutions, problems):
@@ -778,7 +992,8 @@ def _to_measured_solution(solutions, problems):
 
         def rounding(l, k=1.0):
             return l.get('mean_step', 0) / 2 + abs(k) * l.get('calibration_step', 0) / 2 + 1e-9 * abs(l['mean'])
-        if all(abs(l['mean'] - l['calibration']) <= rounding(l) for l in lines):
+        given = s.get('factor')
+        if given in (None, 1.0) and all(abs(l['mean'] - l['calibration']) <= rounding(l) for l in lines):
             continue
         name = f"{s['label']} (measurement {s['sequence']})"
         # each line allows the factors that fit its two rounded numbers; one factor must fit every line
@@ -790,27 +1005,24 @@ def _to_measured_solution(solutions, problems):
                 continue                                  # a value near zero does not show the factor
             corners = [(m + a) / (c + b) for a in (-dm, dm) for b in (-dc, dc)]
             low, high = max(low, min(corners)), min(high, max(corners))
-        if not (0 < low <= high < math.inf):
+        if given not in (None, 1.0) and low * (1 - 1e-9) <= given <= high * (1 + 1e-9):
+            k = given                                     # the dilution written in the file, which fits the numbers
+        elif not (0 < low <= high < math.inf):
             mixed.append(name)
             continue
-        k = float(f'{(low + high) / 2:.3g}')
-        if not low <= k <= high:
-            k = (low + high) / 2
+        else:
+            k = float(f'{(low + high) / 2:.3g}')
+            if not low <= k <= high:
+                k = (low + high) / 2
         for l in lines:
             l['reps'] = [x / k for x in l.get('reps') or []]
             if l.get('sd') is not None:
                 l['sd'] = l['sd'] / k
             l['mean'] = l['calibration']
-            l['note'] = (f'The instrument multiplied this measurement by {k:.4g} (the weight, volume and dilution set in '
-                         'the instrument). Plasmatti uses the concentration in the measured solution and the replicates '
-                         f'divided by {k:.4g}; the exported replicates are rounded, so their spread is approximate. Enter '
-                         'the dilution of this sample in step 3.')
+            l['note'] = factor_note(k, exported=True)
         scaled[name] = k
     if scaled:
-        problems.append('The instrument applied a weight, volume or dilution factor to these measurements: '
-                        + ', '.join(f'{name} \u00d7 {k:.4g}' for name, k in scaled.items())
-                        + '. Plasmatti uses their concentrations in the measured solution (Unadjusted Data), like those of '
-                        'the blanks and standards. Enter their dilutions in step 3.')
+        problems.append(factors_note(scaled, ' (Unadjusted Data)'))
     if mixed:
         problems.append('The instrument applied different factors to the lines of these measurements, so they are not '
                         'calculated: ' + ', '.join(mixed) + '.')
@@ -824,14 +1036,43 @@ class VendorLayoutUnknown(ValueError):
         self.path, self.rows = str(path), rows
 
 
-def _vendor_import(path, profile, details):
+# The units the user can choose when an export gives none: (unit, explanation in the window).
+UNITS_TO_CHOOSE = [('mg/L', 'the same as ppm in a dilute solution in water'),
+                   ('µg/L', 'the same as ppb in a dilute solution in water'),
+                   ('ng/L', ''),
+                   ('µmol/L', 'the same as µM'),
+                   ('mmol/L', 'the same as mM'),
+                   ('wt%', 'in the solid sample; the instrument was calibrated with solid reference materials'),
+                   ('mg/kg', 'in the solid sample; the instrument was calibrated with solid reference materials')]
+
+
+class VendorUnitMissing(ValueError):
+    """The export gives no unit for any concentration: the user is asked for it. examples holds some exported
+    concentrations, as (solution, line, text)."""
+    def __init__(self, path, examples):
+        name = f'{Path(path).name}: ' if path else ''
+        super().__init__(name + _vendor_unit_problem('', None))
+        self.path, self.examples = str(path or ''), list(examples)
+
+
+def _only_zero_concentrations(path, profile):
+    """True when an export without units holds only zeros as concentrations. Some software (Teledyne Leeman Prodigy)
+    writes 0 for every solution of a run that was not calibrated; no unit makes a result of these."""
+    got, _ = parse_vendor_table(path, {**profile, 'default_unit': 'mg/L'})
+    return not any(r.instrument_mean or any(r.replicates) for r in got.readings)
+
+
+def _vendor_import(path, profile, details, unit=None):
     """Reads another instrument's export with the given profile, or a recognised layout, or a saved profile that
     fits. The standards' nominal concentrations and the profile used go to details (then to the project)."""
-    if profile is None:
+    if profile is None and not icp_expert.is_worksheet(path):
         rows = read_vendor_table(path)
         if detect_vendor_profile(rows) is None:
             profile = next((p for p in load_vendor_profiles() if vendor_profile_fits(p, rows)), None)
-    got, standards = parse_vendor_table(path, profile)
+    if icp_expert.is_worksheet(path):
+        got, standards = parse_worksheet(path)
+    else:
+        got, standards = parse_vendor_table(path, profile, unit)
     got.vendor = True
     if details is not None:
         details['export_standards'] = {str(k): v for k, v in standards.items()}

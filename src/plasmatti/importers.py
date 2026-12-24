@@ -19,17 +19,19 @@ from . import tables
 from . import recognition
 from . import core
 from . import vendor_exports
+from . import icp_expert
 from . import methods
 from . import winlab_db
 
 
 def load_files(paths: Sequence[str], autosampler_path: Optional[str] = None, details=None,
-               session=None, names=None, profile=None) -> Tuple[List[core.Reading], List[str]]:
+               session=None, names=None, profile=None, unit=None) -> Tuple[List[core.Reading], List[str]]:
     """session: the day to read from an instrument database (results.mdb), as its key.
     names: sample names the analyst edited for a database import, {measurement: name}.
-    profile: how to read the export of another instrument (see parse_vendor_table), when it is not recognised."""
+    profile: how to read the export of another instrument (see parse_vendor_table), when it is not recognised.
+    unit: the unit of the concentrations, for an export of another instrument that gives none (for example 'mg/L')."""
     return load_run_files(paths, autosampler_path=autosampler_path, details=details, session=session, names=names,
-                          profile=profile)
+                          profile=profile, unit=unit)
 # Explicit adapters for the file layouts of WinLab32 sessions of 2016--2026.
 #
 # Raw records, summary exports, edited calculation workbooks and final reports
@@ -44,12 +46,12 @@ def load_files(paths: Sequence[str], autosampler_path: Optional[str] = None, det
 #   (dot decimal, comma thousands), reads ``%RSD: 1,594.93`` correctly, records
 #   every timestamped replicate attempt, and marks concentration-less attempts
 #   as explicit instrument errors.
-# * CSV/PDF cross-checks report coverage, identity, replicate counts, replicate
-#   values, summary statistics, error states and acquisition times separately.
+# * The replicate CSV is the measurement source. A replicate PDF is read only
+#   when no CSV is given; given together with the CSV, it is not read.
 # * Standard-group aliases match with token boundaries, not substrings.
 # * Method application is a complete, validated, transactional replacement.
 
-CHANNEL_PATTERN = re.compile(r'^\s*([A-Z][a-z]?)\s+(\d{3}(?:[.,]\d{1,4})?)\s*(axial|radial|unknown)?\s*$', re.I)
+CHANNEL_PATTERN = re.compile(r'^\s*([A-Z][a-z]?)\s+(\d{3}(?:[.,]\d{1,4})?)\s*((?:axial|radial|unknown)(?:\s*\(line \d{1,2}\))?)?\s*$', re.I)
 WAVE_PATTERN = re.compile(r'^\s*(\d{3}(?:[.,]\d{1,4})?)\s*(axial|radial)\s*$', re.I)
 
 _THOUSANDS_DOT = re.compile(r'^[+\-]?\d{1,3}(?:,\d{3})+(?:\.\d*)?(?:[eE][+\-]?\d+)?$')
@@ -144,7 +146,7 @@ def canonical_channel(value, *, allow_unknown=True):
     rounded = round(wave, 3)
     if abs(wave - rounded) > 1e-8:
         raise ValueError(f'Unsupported wavelength precision: {value!r}')
-    view = (m[3] or 'unknown').lower()
+    view = re.sub(r'\s*\(', ' (', (m[3] or 'unknown').lower())
     if view == 'unknown' and not allow_unknown:
         raise ValueError(f'Axial/radial view is not given: {value!r}')
     return f'{m[1].capitalize()} {rounded:.3f} {view}'
@@ -758,113 +760,6 @@ def _tol(decimals, fallback=0.0011):
     return 0.5 * 10 ** (-decimals) + 1e-12
 
 
-def compare_replicate_sources(primary, secondary, precision=None, *, primary_name='CSV', secondary_name='PDF'):
-    """Independent comparison of two exports of (supposedly) the same run.
-
-    Tolerances follow the secondary report's printed decimals (half a unit in
-    the last printed place); without that information a 0.0011 mg/L absolute
-    tolerance is used. Categories are kept separate so a high overlap with a
-    small secondary report is never presented as complete agreement.
-    """
-    precision = precision or {}
-    a = {(x.sequence, x.channel): x for x in primary}
-    b = {(x.sequence, x.channel): x for x in secondary}
-    overlap = sorted(set(a) & set(b))
-    only_primary = sorted(set(a) - set(b))
-    only_secondary = sorted(set(b) - set(a))
-    cats = {k: [] for k in ('coverage', 'identity', 'replicate_counts', 'replicate_values',
-                            'summary_statistics', 'error_states', 'acquisition_time')}
-    checked_values = 0
-    both_errors = 0
-    identity_conflicts = 0
-    time_conflicts = time_checked = 0
-    for key in overlap:
-        x, y = a[key], b[key]
-        prec = precision.get(key, {})
-        ident = []
-        if x.position != y.position:
-            ident.append(f'autosampler position {x.position} vs {y.position}')
-        if normalized_name(x.sample_id) != normalized_name(y.sample_id):
-            ident.append(f'sample ID "{x.sample_id}" vs "{y.sample_id}"')
-        if ident:
-            identity_conflicts += 1
-            cats['identity'].append(f'{key}: ' + '; '.join(ident))
-        if bool(x.instrument_error) != bool(y.instrument_error):
-            cats['error_states'].append(f'{key}: {primary_name} {"error" if x.instrument_error else "valid"} '
-                                        f'vs {secondary_name} {"error" if y.instrument_error else "valid"}')
-        nx = x.exported_replicate_count or len(x.replicates)
-        ny = y.exported_replicate_count or len(y.replicates)
-        if x.instrument_error and y.instrument_error and not x.replicates and not y.replicates:
-            # Both exports agree the record failed. The PDF prints ONE line for a
-            # saturated record ("Saturated in preshot (code 2)") where the CSV has
-            # one row per attempt (observed for all 257/123/61 such records in
-            # the 16/17/18 Sept 2026 runs); attempt counts are not comparable.
-            both_errors += 1
-        elif nx != ny or len(x.replicates) != len(y.replicates):
-            cats['replicate_counts'].append(f'{key}: {primary_name} {len(x.replicates)}/{nx} vs '
-                                            f'{secondary_name} {len(y.replicates)}/{ny} (values/attempts)')
-        elif x.replicates:
-            decs = prec.get('replicates') or [None] * len(y.replicates)
-            for idx, (v1, v2, d) in enumerate(zip(x.replicates, y.replicates, decs), 1):
-                checked_values += 1
-                if abs(v1 - v2) > _tol(d):
-                    cats['replicate_values'].append(f'{key} replicate {idx}: {primary_name} {v1:.8g} vs {secondary_name} {v2:.8g}')
-        for attr, pkey, fb in (('instrument_mean', 'mean', 0.0011), ('instrument_sd', 'sd', 0.00011), ('instrument_rsd', 'rsd', 0.011)):
-            av, bv = getattr(x, attr), getattr(y, attr)
-            label = attr.replace('instrument_', '')
-            if (av is None) != (bv is None):
-                if not (x.instrument_error and y.instrument_error):
-                    cats['summary_statistics'].append(f'{key}: {label} present only in '
-                                                      f'{primary_name if av is not None else secondary_name}')
-            elif av is not None and abs(av - bv) > _tol(prec.get(pkey), fb):
-                cats['summary_statistics'].append(f'{key}: {label} {primary_name}={av:.8g}, {secondary_name}={bv:.8g}')
-        tx = [_time_text(t) for t in x.replicate_times]
-        ty = [_time_text(t) for t in y.replicate_times]
-        if tx and ty and len(tx) == len(ty):
-            time_checked += 1
-            if tx != ty:
-                time_conflicts += 1
-                if len(cats['acquisition_time']) < 200:
-                    cats['acquisition_time'].append(f'{key}: replicate times differ ({tx[0]} vs {ty[0]})')
-    if only_primary:
-        cats['coverage'].append(f'{len(only_primary)} of {len(a)} {primary_name} sequence/channel records are absent from the '
-                                f'{secondary_name} (e.g. {only_primary[0]}). The {secondary_name} does not cover the complete run.')
-    if only_secondary:
-        cats['coverage'].append(f'{len(only_secondary)} {secondary_name} records are absent from the {primary_name} '
-                                f'(e.g. {only_secondary[0]}).')
-    different_run = (not overlap or identity_conflicts >= max(1, 0.5 * len(overlap))
-                     or (time_checked >= 2 and time_conflicts >= 0.5 * time_checked))
-    summary = {
-        'primary_records': len(a), 'secondary_records': len(b), 'overlap': len(overlap),
-        'coverage_of_primary': round(len(overlap) / len(a), 6) if a else 0.0,
-        'replicate_values_checked': checked_values, 'acquisition_times_checked': time_checked,
-        'matching_error_records': both_errors,
-        'different_run': bool(different_run),
-        'counts': {k: len(v) for k, v in cats.items()},
-        'details': {k: v[:200] for k, v in cats.items()},
-    }
-    summary['agreement'] = (not different_run and not any(summary['counts'].values()))
-    return summary
-
-
-def comparison_notes(summary, secondary_label):
-    """Notes that summarise the comparison of the replicate CSV with the replicate PDF of the same run."""
-    c = summary['counts']
-    head = (f'PDF cross-check {secondary_label}: covers {summary["overlap"]} of {summary["primary_records"]} primary '
-            f'sequence/channel records ({summary["coverage_of_primary"]:.1%}); {summary["replicate_values_checked"]} replicate values '
-            f'and {summary["acquisition_times_checked"]} acquisition-time lists checked; {summary.get("matching_error_records", 0)} records are '
-            f'instrument errors in both exports. '
-            + ('All checked categories agree.' if summary['agreement'] else
-               'Discrepancies: ' + ', '.join(f'{k.replace("_", " ")} {v}' for k, v in c.items() if v) + '.'))
-    notes = [head]
-    for cat, items in summary['details'].items():
-        for item in items[:10]:
-            notes.append(f'CSV/PDF discrepancy [{cat.replace("_", " ")}]: {item}')
-        if summary['counts'][cat] > 10:
-            notes.append(f'CSV/PDF discrepancy [{cat.replace("_", " ")}]: and {summary["counts"][cat] - 10} more.')
-    return notes
-
-
 # --------------------------------------------------------------------------
 # One-run import
 # --------------------------------------------------------------------------
@@ -890,12 +785,13 @@ def classify_workbook(path):
 
 
 def load_run_files(paths, *, prefer='auto', autosampler_path=None, details=None, session=None, names=None,
-                   profile=None):
-    """Import ONE run. Source selection is explicit, sidecars are cross-checked.
-    Native CSV > PDF > summary > untouched AVG. Related files are not added as
-    extra replicates. Multiple primary candidates need an explicit choice.
+                   profile=None, unit=None):
+    """Import ONE run. Source selection is explicit: instrument database > native CSV > PDF > summary >
+    untouched AVG. The first readable kind is the measurement source; a replicate PDF given together with the
+    CSV is not read. Related files are not added as extra replicates. Multiple primary candidates need an
+    explicit choice. An AVG+STDEV workbook beside the replicates is compared with them as a check.
 
-    ``details`` (optional dict) receives the structured CSV/PDF comparison.
+    ``details`` (optional dict) receives the structured comparison with an AVG+STDEV workbook.
     """
     pass
     files = [str(Path(p)) for p in paths if Path(p).is_file() and not Path(p).name.startswith(('._', '~$'))]
@@ -906,6 +802,11 @@ def load_run_files(paths, *, prefer='auto', autosampler_path=None, details=None,
         raise ValueError('Choose one instrument database (results.mdb), not several.')
     if databases:
         measurement_files = databases                       # the database replaces the exported files
+    worksheets = [p for p in measurement_files if icp_expert.is_worksheet(p)]
+    if len(worksheets) > 1:
+        raise ValueError('Choose one ICP Expert worksheet (.esws), not several.')
+    if worksheets:
+        measurement_files = worksheets                      # the instrument's own file replaces its exports
     csvs = [p for p in measurement_files if Path(p).suffix.lower() in ('.csv', '.txt')]
     pdfs = []
     for p in measurement_files:
@@ -918,8 +819,8 @@ def load_run_files(paths, *, prefer='auto', autosampler_path=None, details=None,
     averages = [p for p in measurement_files if Path(p).suffix.lower() in ('.xls', '.xlsx') and p not in summaries and re.search(r'\bavg\b|cross.?table', Path(p).name, re.I)]
     spreadsheet_problems, vendors = [], []
     for p in measurement_files:
-        if vendor_exports.is_spreadsheet_ml(p):
-            vendors.append(p)                  # an Excel 2003 XML workbook, such as a Qtegra XML export
+        if vendor_exports.is_spreadsheet_ml(p) or icp_expert.is_worksheet(p):
+            vendors.append(p)                  # an Excel 2003 XML workbook (Qtegra XML export), or an Agilent worksheet
             continue
         if Path(p).suffix.lower() in _SPREADSHEET and p not in summaries and p not in averages:
             kind = classify_workbook(p)
@@ -967,9 +868,9 @@ def load_run_files(paths, *, prefer='auto', autosampler_path=None, details=None,
                     elif profile is None and all(k in header for k in ('sequence', 'sample_id', 'channel')):
                         got = Imported(core.parse_normalized_csv(path), [], 'Plasmatti normalized CSV')
                     else:
-                        got = vendor_exports._vendor_import(path, profile, details)
+                        got = vendor_exports._vendor_import(path, profile, details, unit)
                 elif kind == 'vendor':
-                    got = vendor_exports._vendor_import(path, profile, details)
+                    got = vendor_exports._vendor_import(path, profile, details, unit)
                 elif kind == 'pdf':
                     prec = {}
                     got = Imported(parse_perkinelmer_replicate_pdf(path, precision=prec), [], 'PerkinElmer replicate PDF')
@@ -983,7 +884,7 @@ def load_run_files(paths, *, prefer='auto', autosampler_path=None, details=None,
                     continue
                 if got.readings:
                     successful.append((path, got))
-            except vendor_exports.VendorLayoutUnknown as exc:
+            except (vendor_exports.VendorLayoutUnknown, vendor_exports.VendorUnitMissing) as exc:
                 unknown_layout = unknown_layout or exc
                 errors.append(str(exc))
             except Exception as exc:
@@ -997,7 +898,7 @@ def load_run_files(paths, *, prefer='auto', autosampler_path=None, details=None,
             break
     if imported is None:
         if unknown_layout is not None:
-            raise unknown_layout               # the program window then asks the user to describe the columns
+            raise unknown_layout               # the program window then asks the user for the columns or the unit
         raise ValueError('No readable measurement file.\n' + '\n'.join(errors[:12]))
     notes = [f'Primary source: {Path(primary).name} [{imported.source_format}]'
              + (f', day "{imported.session["name"]}"' if getattr(imported, 'session', None) else '') + '.'] + imported.warnings
@@ -1022,23 +923,10 @@ def load_run_files(paths, *, prefer='auto', autosampler_path=None, details=None,
     records = imported.readings
     comparisons = []
     if primary in csvs and pdfs:
-        for pdf_path in pdfs:
-            try:
-                prec = {}
-                pdf_records = parse_perkinelmer_replicate_pdf(pdf_path, precision=prec)
-            except Exception as exc:
-                notes.append(f'PDF cross-check FAILED for {Path(pdf_path).name}: {exc}. The CSV remains the sole measurement source; review before reporting.')
-                comparisons.append({'secondary': Path(pdf_path).name, 'failed': str(exc)})
-                continue
-            summary = compare_replicate_sources(records, pdf_records, prec)
-            summary['secondary'] = Path(pdf_path).name
-            if summary['different_run']:
-                raise ValueError('Selected PDF and CSV do not appear to represent the same analytical run '
-                                 f'({summary["overlap"]} shared records; identity conflicts {summary["counts"]["identity"]}; '
-                                 f'time conflicts {summary["counts"]["acquisition_time"]}). '
-                                 'Please import the matching pair, or remove the optional PDF.')
-            comparisons.append(summary)
-            notes.extend(comparison_notes(summary, Path(pdf_path).name))
+        # The CSV is the measurement source. A PDF of the same report is an alternative for users without the
+        # CSV, so it is not read here and nothing depends on it.
+        notes.append('Not read: ' + ', '.join(Path(p).name for p in pdfs) + ' (the replicate CSV is the '
+                     'measurement source).')
     if details is not None:
         details['comparisons'] = comparisons
     identity = {}
@@ -1152,20 +1040,19 @@ def _name_is(path, pattern):
 _SPREADSHEET = ('.xls', '.xlsx', '.xlsm')
 
 
-def discover_run_files(chosen, include_pdf=False):
+def discover_run_files(chosen):
     """Find the other files of ONE run beside the file(s) the analyst chose.
 
     Nothing is guessed: a kind of file is proposed only when exactly one file in
     the same folder carries its name pattern (and, for the autosampler map,
     parses as a position map).  The result is a proposal; the identity of every
-    file is still checked on import.  Returns a dict with ``replicates`` (CSV /
-    PDF paths), ``autosampler``, ``summary`` (AVG+STDEV workbook or ''), and
-    ``notes`` (what was found or left to the analyst).  A replicate PDF beside a
-    CSV is only reported unless ``include_pdf`` (reading a long PDF takes about a
-    minute, so adding it is the analyst's choice).
+    file is still checked on import.  Returns a dict with ``replicates`` (the
+    chosen measurement files), ``autosampler``, ``summary`` (AVG+STDEV workbook
+    or ''), and ``notes`` (what was found or left to the analyst).  No second
+    replicate report is added: the chosen CSV or PDF is the measurement source.
     """
     chosen = [Path(p) for p in chosen]
-    out = {'replicates': [str(p) for p in chosen if p.suffix.lower() in ('.csv', '.txt', '.pdf') + _SPREADSHEET],
+    out = {'replicates': [str(p) for p in chosen if p.suffix.lower() in ('.csv', '.txt', '.pdf', '.xml', '.esws') + _SPREADSHEET],
            'autosampler': '', 'summary': '', 'notes': []}
     if not chosen or len({p.parent.resolve() for p in chosen}) != 1:
         return out
@@ -1174,24 +1061,6 @@ def discover_run_files(chosen, include_pdf=False):
         files = sorted(p for p in folder.iterdir() if p.is_file() and not p.name.startswith(('._', '~$')))
     except OSError:
         return out
-    have = {p.suffix.lower() for p in chosen}
-    for ext in ('.csv', '.pdf'):
-        if ext in have:
-            continue
-        if ext == '.pdf':
-            cand = [p for p in files if p.suffix.lower() == '.pdf' and p not in chosen and
-                    (classify_pdf(p) == 'replicate' or (classify_pdf(p) == 'unknown' and _name_is(p, r'replicat')))]
-        else:
-            cand = [p for p in files if p.suffix.lower() == '.csv' and p not in chosen and classify_csv(p) == 'replicate']
-        if len(cand) == 1 and (include_pdf or ext != '.pdf'):
-            out['replicates'].append(str(cand[0]))
-            out['notes'].append(f'Also found {cand[0].name} (used as an independent cross-check).')
-        elif len(cand) == 1:
-            out['pdf_available'] = str(cand[0])
-            out['notes'].append(f'{cand[0].name} is also here: add it with "Choose measurement file" for an independent '
-                                'cross-check (reading a long PDF takes about a minute).')
-        elif len(cand) > 1:
-            out['notes'].append(f'{len(cand)} possible replicate {ext[1:].upper()} files; none chosen automatically.')
     out['replicates'].sort(key=lambda p: Path(p).suffix.lower() != '.csv')
     maps = [p for p in files if p.suffix.lower() in _SPREADSHEET + ('.csv',) and p not in chosen and
             (_name_is(p, r'auto.?sampler') or _name_is(p, r'(?:^|\W)(?:a.?s.?list|sample.?list)(?:\W|$)'))]

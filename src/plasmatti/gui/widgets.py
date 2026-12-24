@@ -559,6 +559,49 @@ def edit_sample_names(parent, rows, edits, note=''):
         return None
     return current(), state['file']
 
+def ask_export_unit(parent, path, examples):
+    """Asks for the unit of an export that gives none, and shows some of its concentrations. Returns the unit, or
+    None when the user cancels. No unit is chosen beforehand, so that it is never taken by accident."""
+    dialog = QDialog(parent)
+    dialog.setWindowTitle('Unit of the concentrations')
+    dialog.resize(640, 480)
+    v = QVBoxLayout(dialog)
+    intro = QLabel(f'{Path(path).name} does not say in which unit its concentrations are. Choose the unit that was used in '
+                   'the instrument software. A wrong unit gives wrong results. If you do not know the unit, cancel and '
+                   'look it up in the method of the instrument software.')
+    intro.setWordWrap(True)
+    v.addWidget(intro)
+    if examples:
+        v.addWidget(QLabel('Some concentrations in the file, without a unit:'))
+        table = QTableWidget(len(examples), 3)
+        table.setHorizontalHeaderLabels(['Solution', 'Emission line', 'Concentration'])
+        table_setup(table, stretch_cols=(0,), minimum_height=150)
+        for r, cells in enumerate(examples):
+            for c, text in enumerate(cells):
+                table.setItem(r, c, readonly(text))
+        v.addWidget(table, 1)
+    box = QComboBox()
+    box.addItem('Choose the unit', None)
+    for unit, meaning in vendor_exports.UNITS_TO_CHOOSE:
+        box.addItem(f'{unit} ({meaning})' if meaning else unit, unit)
+    v.addWidget(box)
+    buttons = QHBoxLayout()
+    use = QPushButton('Use this unit')
+    use.setEnabled(False)
+    cancel = QPushButton('Cancel')
+    buttons.addStretch(1)
+    buttons.addWidget(use)
+    buttons.addWidget(cancel)
+    v.addLayout(buttons)
+    box.currentIndexChanged.connect(lambda *_: use.setEnabled(box.currentData() is not None))
+    use.clicked.connect(dialog.accept)
+    cancel.clicked.connect(dialog.reject)
+    accepted = dialog.exec() == QDialog.Accepted
+    unit = box.currentData() if accepted else None
+    dialog.deleteLater()
+    return unit
+
+
 def describe_export(parent, path, rows):
     """The user describes once which rows and columns of another instrument's export hold what. Returns the
         profile (also saved for the next file from the same instrument) or None."""
@@ -1142,10 +1185,10 @@ RULES_HELP = (
     'you have a reason to. Each option says in one sentence how it works, and the button "How it works" on each '
     'question explains the method in full, with its formulas and a worked example.\n\n'
     '## The questions in short\n'
-    '1. Standard correction: how the readings are corrected with the low and the high standard.\n'
+    '1. Standard correction: whether and how the readings are corrected with the blanks and the standards.\n'
     '2. Outlying replicates: whether one disturbed replicate is removed, and by which rule.\n'
-    '3. Wavelength: how the best wavelength of each element is chosen from the standards.\n'
-    '4. Mean and SD: the instrument\'s values or values calculated from the replicates.\n\n'
+    '3. Wavelength: how the wavelength of each element is chosen, with the calibration standards or with the check '
+    'standards.\n\n'
     '## The limits (not a question)\n'
     'The limit of each wavelength (LOQ) comes from the built-in limit table, in mg/L of the solution that was '
     'measured. Plasmatti converts it to the original sample in the same way as the result:\n'
@@ -1170,9 +1213,11 @@ RULES_HELP = (
 def rules_summary(settings):
     """One line for the Results page."""
     corr = {'two_point': 'calibration line', 'single_standard': 'one standard, chosen by the size of the reading',
-            'candidates': 'one standard, asking when unclear'}.get(settings.correction_model, settings.correction_model)
+            'candidates': 'one standard, asking when unclear',
+            'instrument': 'instrument results, no correction'}.get(settings.correction_model, settings.correction_model)
     rep = 'all replicates kept' if not settings.auto_filter else core.replicate_test_name(settings.replicate_rule)
-    wav = 'wavelength by error in %' if settings.channel_score == 'percent' else 'wavelength by error in mg/L'
+    wav = {'calibration': 'wavelength by the calibration standards', 'percent': 'wavelength by the check standards, in %',
+           'mg_l': 'wavelength by the check standards, in mg/L'}.get(settings.channel_score, settings.channel_score)
     if settings.relative_preference_tolerance != DEFAULT_RULES['relative_preference_tolerance']:
         wav += f' (margin {100 * settings.relative_preference_tolerance:g} %)'
     src = '' if settings.method_source == 'master' else "  ·  limits from the run's own method table"
@@ -1185,7 +1230,7 @@ RULE_DETAILS = {
         'The instrument does not read a solution exactly, and its reading drifts during a run. Therefore two standards '
         'of known concentration, a low one (L1, for example 1 mg/L) and a high one (L2, for example 20 mg/L), are '
         'measured before and after the samples. Every sample is corrected with them.\n'
-        '## Steps done for both options\n'
+        '## Steps done for the two options with a correction\n'
         '1. The mean of the sample\'s replicates is x̄. The sample blank, interpolated at the sample\'s position i between '
         'the sample blanks measured before (a) and after (b) the samples, is subtracted:\n'
         '    B(i) = B(a) + (i − a) / (b − a) × (B(b) − B(a))        y = x̄ − B(i)\n'
@@ -1215,13 +1260,21 @@ RULE_DETAILS = {
         'The demo made these two waters 9.80 and 10.25 mg/L. The calibration line gives 9.800 and 10.25; one standard '
         'gives 9.381 and 10.27, because the low standard of this line reads 5 % high and the standard changes at '
         '10 mg/L. Two samples on both sides of the switch point can differ by several per cent only because of the '
-        'switch. This is the reason the calibration line is the default.')),
+        'switch. This is the reason the calibration line is the default.\n'
+        '## Instrument results with quality check (no correction)\n'
+        'The concentration from the instrument\'s own calibration is the result:   C = x̄. No blank is subtracted and no '
+        'standard is used for a correction. The blanks and the standards measured with the samples are only checked:\n'
+        '    †  a standard reads more than 10 % from its known value\n'
+        '    ‡  the sample blank reads more than the limit and more than 10 % of the result\n'
+        'A marked result may be biased. Use this option when the calibration is known to be good and stable. Two errors '
+        'stay in the results that the correction would remove: an error of the instrument\'s calibration, and what the '
+        'acid of the samples contains when it is less clean than the acid of the calibration.')),
     'replicates': ('How outlying replicates are handled', (
         '## Why\n'
         'The instrument measures every solution several times (usually 3 to 5 replicates). Sometimes one reading is '
         'disturbed, for example by a bubble. The result uses the mean of the replicates, so one bad reading can shift '
         'it.\n'
-        '## Dixon\'s Q test, 95 % (default)\n'
+        '## Dixon\'s Q test, 95 %\n'
         '1. The replicates are sorted from the smallest to the largest: x(1) ≤ x(2) ≤ x(3), up to x(n).\n'
         '2. For the smallest and for the largest value, the gap to its nearest neighbour is divided by the total '
         'spread; the one with the larger ratio is tested:\n'
@@ -1234,7 +1287,7 @@ RULE_DETAILS = {
         '(0.9677 − 0.8595) = 0.938 > 0.710, so 0.9677 is removed and the mean of the other four is 0.8629.\n'
         'The table values (Rorabacher, Analytical Chemistry 63 (1991) 139) mean that a normal replicate is removed by '
         'mistake in only about 5 cases out of 100.\n'
-        '## Grubbs\' test, 95 %\n'
+        '## Grubbs\' test, 95 % (default)\n'
         '1. The mean x̄ and the standard deviation s of the replicates are calculated.\n'
         '2. The replicate farthest from the mean is the suspect: G = |suspect − x̄| / s.\n'
         '3. If G is larger than the 95 % value, that replicate is an outlier and is removed:\n'
@@ -1253,14 +1306,29 @@ RULE_DETAILS = {
         '## Why\n'
         'Every element is measured at several wavelengths, each viewed axially or radially. They do not perform equally '
         'well in every run (interferences, intensity). Plasmatti uses, for each element, the wavelength that read the '
-        'standards best in this run.\n'
-        '## The score of a wavelength\n'
+        'standards best in this run. The standards can be the calibration standards or the check standards.\n'
+        '## Calibration standards (default)\n'
+        'The calibration standards (for example 1, 5 and 20 mg/L) are the ones the instrument made its calibration line '
+        'with. Each of them is read back on that line, and the average error is calculated, without the blank:\n'
+        '    error = (1/N) × Σ |read back − L| / L × 100\n'
+        'The wavelength with the smallest average error is used. Only wavelengths with all the calibration standards of '
+        'the element are compared, and wavelengths with a limit come first. A wavelength that has no value for more than '
+        'half of the samples (for example saturated) is not used when another one has values. The preference order is '
+        'not used.\n'
+        'Example: the 1, 5 and 20 mg/L standards are read back as 1.006, 5.027 and 19.993 mg/L. The errors are 0.63, 0.55 '
+        'and 0.04 %, and the average is 0.40 %.\n'
+        'Only the instrument database (.mdb) holds the calibration standards. For other files the check standards are '
+        'used, and the screen and the reports say so. The button "Choice of wavelengths" on the Results page shows '
+        'the numbers of every wavelength.\n'
+        '## Check standards\n'
+        'The check standards are the low and the high standard measured before and after the samples. The score of a '
+        'wavelength is calculated from them:\n'
         'For the low and the high standard, before and after the samples (N = 4 readings), the difference between the '
         'reading S (after the standard blank) and the known value L is averaged:\n'
         '    in %:      score = (1/N) × Σ |S − L| / L × 100\n'
         '    in mg/L:   score = (1/N) × Σ |S − L|\n'
         'A smaller score is better. A wavelength without both standards gets no score and is not used.\n'
-        '## The choice\n'
+        '## The choice with the check standards\n'
         'Each wavelength has a preference from the built-in limit table (1 = preferred, 2 = second choice). The best '
         'preference-1 wavelength is used, unless its score is worse than the best preference-2 wavelength by more '
         'than the margin m (default 10 %, set on this page):\n'
@@ -1269,7 +1337,7 @@ RULE_DETAILS = {
         'a larger margin keeps the preferred wavelength more often.\n'
         'Example (the demo, Mg, default margin): Mg 285.213 axial (preference 1) 6.385 %, Mg 279.077 axial '
         '(preference 2) 3.635 %. 6.385 > 1.10 × 3.635 = 3.998, so Mg 279.077 axial is used.\n'
-        '## In % (default) or in mg/L\n'
+        '## Check standards in % or in mg/L\n'
         'A reading 0.05 mg/L off at the 1 mg/L standard is 5 %; 0.4 mg/L off at the 20 mg/L standard is 2 %. In mg/L '
         'the high standard would count eight times more (0.4 against 0.05), although the low one is relatively worse. '
         'In % both standards count equally.\n'
@@ -1279,7 +1347,7 @@ RULE_DETAILS = {
 
 
 class RulesPanel(QWidget):
-    """The calculation rules as six questions with the options visible. Nothing in the project changes
+    """The calculation rules as questions with the options visible. Nothing in the project changes
     until commit(), which returns a changed copy."""
     changed = Signal()
 
@@ -1318,13 +1386,17 @@ class RulesPanel(QWidget):
                 ('single_standard', 'One standard, chosen by the size of the reading',
                  'Each sample is corrected with one standard only: the low standard if the sample reads at most half '
                  "the high standard's concentration, otherwise the high standard. The result is the reading divided by "
-                 'how much that standard read compared with its known value.')]
+                 'how much that standard read compared with its known value.'),
+                ('instrument', 'Instrument results with quality check (no correction)',
+                 "The instrument's results are used as they are. The blanks and the standards measured with the samples "
+                 'are only checked: a result is marked when a standard is more than 10 % off or the sample blank is not '
+                 'close to zero.')]
         if st.correction_model == 'candidates':
             corr.append(('candidates', 'One standard, Plasmatti asks when unclear',
                          'The result is calculated with both standards. If both results are in range for their own '
                          'standard, Plasmatti asks you which standard to use.'))
         cards = [
-            ('correction_model', 'How is the standard correction made?', corr),
+            ('correction_model', 'Are the results corrected with the blanks and standards?', corr),
             ('replicates', 'What happens to outlying replicates?', [
                 ('grubbs', "Grubbs' test (95 %), only for results at or above the limit",
                  'Default. The replicate farthest from the mean is tested: its distance from the mean divided by the '
@@ -1336,12 +1408,16 @@ class RulesPanel(QWidget):
                  'result.'),
                 ('off', 'Keep all replicates', 'No replicate is removed.')]),
             ('channel_score', 'How is the wavelength chosen?', [
-                ('percent', 'Smallest average error of the standards, in %',
-                 'Default. For each wavelength, how far each standard reads from its known value is calculated in '
-                 'percent and averaged. The wavelength with the smallest average is used, but the preferred wavelength '
-                 '(preference 1) is kept unless it is worse than the best second choice by more than the margin '
-                 'below.'),
-                ('mg_l', 'Smallest average error of the standards, in mg/L',
+                ('calibration', 'Calibration standards',
+                 'Default. The standards of the instrument\'s calibration are read back on the calibration line of each '
+                 'wavelength. The wavelength with the smallest average error in % is used. This needs the instrument '
+                 'database (.mdb); for other files the check standards are used.'),
+                ('percent', 'Check standards, error in %',
+                 'For each wavelength, how far the standards measured before and after the samples read from their known '
+                 'values is averaged in percent. The wavelength with the smallest average is used, but the preferred '
+                 'wavelength (preference 1) is kept unless it is worse than the best second choice by more than the '
+                 'margin below.'),
+                ('mg_l', 'Check standards, error in mg/L',
                  'The same, but the errors are averaged in mg/L, so the high standard counts more than the low one.')]),
         ]
         return cards
@@ -1380,7 +1456,7 @@ class RulesPanel(QWidget):
                 self.option_buttons[(key, value)] = radio
             if key == 'channel_score':              # the margin for keeping the preferred wavelength
                 row = QHBoxLayout()
-                row.addWidget(QLabel('Margin for keeping the preferred wavelength:'))
+                row.addWidget(QLabel('Margin for keeping the preferred wavelength (check standards):'))
                 self.margin_box = QSpinBox()
                 self.margin_box.setRange(0, 100)
                 self.margin_box.setSingleStep(5)
@@ -1476,6 +1552,8 @@ class RulesPanel(QWidget):
             text, tone = 'The defaults are selected. Click Next to calculate the results.', 'ok'
         else:
             text, tone = 'Changed from the defaults: ' + ', '.join(diff) + '.', 'info'
+        if rules.get('channel_score') == 'calibration' and not (self.project.extra_fields or {}).get(core.READBACK_KEY):
+            text += ' This file has no calibration standards, so the wavelengths are chosen with the check standards.'
         if self.loaded != {k: rules[k] for k in self.loaded} and self.loaded != DEFAULT_RULES:
             text += ' (This project was saved with other rules; they were changed here.)'
         if getattr(self, 'old_statistics', False):
@@ -3100,3 +3178,67 @@ class PreparationDialog(QDialog):
         if self.panel.commit('Analyst (Preparation dialog)'):
             self.project = self.panel.committed_project
             self.accept()
+
+
+class WavelengthChoiceDialog(QDialog):
+    """Every wavelength of every element with the numbers that decided the choice, best first; a star marks the one
+    used. For the calibration standards these are their read-back values and the average error, for the check
+    standards the score."""
+
+    def __init__(self, project, analysis, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('Choice of wavelengths')
+        self.resize(980, 620)
+        v = QVBoxLayout(self)
+        cal = analysis.calibration_scores
+        text = f'Rule: {core.channel_score_words(project, analysis)}.  \u2605 = the wavelength used for the results.'
+        note = QLabel(text)
+        note.setWordWrap(True)
+        v.addWidget(note)
+        levels = sorted({level for x in cal.values() for level, _ in x['standards']})
+        unit = '%' if project.settings.channel_score != 'mg_l' else 'mg/L'
+        heads = (['Element', 'Wavelength', 'Used'] + [f'{level:g} mg/L reads' for level in levels]
+                 + (['Average error of the calibration standards (%)'] if cal else [])
+                 + [f'Error of the check standards ({unit})', 'Preference', 'Limit (mg/L)'])
+        rows = []
+        order = [e for e in (project.method_element_order or []) if e in analysis.selected_channels]
+        for element in order + sorted(set(analysis.selected_channels) - set(order)):
+            used = analysis.selected_channels[element]
+            on_cal = analysis.channel_basis.get(element) == 'calibration'
+            channels = [c for c, cfg in project.channels.items() if cfg.enabled and core.split_channel(c)[0] == element]
+
+            def rank(c):
+                value = cal[c]['score'] if on_cal and c in cal else None if on_cal else analysis.channel_scores.get(c)
+                return (value is None, value or 0.0, c)
+            for c in sorted(channels, key=rank):
+                back = dict(cal[c]['standards']) if c in cal else {}
+                score, cfg = analysis.channel_scores.get(c), project.channels[c]
+                rows.append((c == used, [element, c, '\u2605' if c == used else '']
+                             + [f'{back[x]:.3f}' if x in back else '-' for x in levels]
+                             + ([f'{cal[c]["score"]:.2f}' if c in cal else '-'] if cal else [])
+                             + ['-' if score is None else f'{score:.3g}', str(cfg.preference_order or '-'),
+                                numeric_text(cfg.dl_mg_l) or '-']))
+        self.table = QTableWidget(len(rows), len(heads))
+        self.table.setHorizontalHeaderLabels(heads)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        for i, (chosen, cells) in enumerate(rows):
+            for j, value in enumerate(cells):
+                item = readonly(value)
+                if j >= 2:
+                    item.setTextAlignment(Qt.AlignCenter if j == 2 else Qt.AlignRight | Qt.AlignVCenter)
+                if chosen:
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                    item.setBackground(QColor('#DCFCE7'))
+                self.table.setItem(i, j, item)
+        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignCenter | Qt.TextWordWrap)
+        self.table.resizeColumnsToContents()
+        for j in range(3, len(heads)):
+            self.table.setColumnWidth(j, min(130, self.table.columnWidth(j)))
+        self.table.horizontalHeader().setMinimumHeight(56)
+        v.addWidget(self.table, 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(self.reject)
+        v.addWidget(buttons)

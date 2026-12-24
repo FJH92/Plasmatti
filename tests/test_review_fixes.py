@@ -21,7 +21,7 @@ from test_spectral_window import CH, grid, spectrum             # noqa: E402
 
 
 class AllDilutionsBlocked(unittest.TestCase):              # F10
-    def test_the_sample_keeps_one_row(self):
+    def test_no_star_without_a_result(self):
         a = result(1, 'Soil 4', 'Ca', 0.0, 1, flags=['BLOCKED'])
         b = result(2, 'Soil 4 10x', 'Ca', 0.0, 10, flags=['BLOCKED'])
         a.report_value = b.report_value = None
@@ -30,8 +30,9 @@ class AllDilutionsBlocked(unittest.TestCase):              # F10
         self.assertTrue(a.dilution_used)
         self.assertFalse(b.dilution_used)
         self.assertIn('no dilution gave a result', a.dilution_note)
+        self.assertEqual(P.mark_symbols(a), '')
         order, by_sample = P.report_rows(an)
-        self.assertEqual(len(order), 1)
+        self.assertEqual(len(order), 2)
         self.assertIs(by_sample[order[0]]['Ca'], a)
 
 
@@ -52,11 +53,13 @@ class ThreeDilutions(unittest.TestCase):                    # V6
     def test_three_that_agree(self):
         a, _, _ = self.run_choice([(5.0, 1), (5.2, 10), (4.9, 20)])
         self.assertNotIn('DILUTIONS_DIFFER', a.flags)
-        self.assertTrue(any(n.startswith('The 3 dilutions inside the calibration range agree within 10 %') for n in a.notes))
+        self.assertTrue(a.dilution_used)
+        self.assertIn('It agrees within 10 % with Soil 4 10x (dilution 10) (4 %).', a.dilution_note)
 
-    def test_two_dilutions_keep_the_old_sentence(self):
-        a, _ = self.run_choice([(10.0, 1), (12.0, 10)])
-        self.assertTrue(any(n.startswith('The two dilutions differ by 17 %') for n in a.notes))
+    def test_two_that_differ(self):
+        _, b = self.run_choice([(10.0, 1), (12.0, 10)])
+        self.assertTrue(b.dilution_used)
+        self.assertTrue(any(n.startswith('The dilutions differ by more than 10 %') and '(17 %)' in n for n in b.notes))
 
 
 class DixonWithoutLimit(unittest.TestCase):                 # V10

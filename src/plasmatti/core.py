@@ -50,7 +50,7 @@ APP_CITATION_HTML = ('Farzad Jafarihonar, Luis Bezerra and Emil Vainio, '
                      f'\u201c<b>{APP_PAPER_TITLE}</b>.\u201d')
 NO_SD = 'n/a'   # shown instead of a standard deviation when none applies (below limit, blocked)
 ROLES = ('Sample', 'Standard', 'Sample blank', 'Standard blank', 'Both blanks', 'Drift solution', 'Ignore')
-CHANNEL_RE = re.compile(r'^\s*([A-Z][a-z]?)\s+(\d{3}\.\d{3})\s+(axial|radial|unknown)\s*$', re.I)
+CHANNEL_RE = re.compile(r'^\s*([A-Z][a-z]?)\s+(\d{3}\.\d{3})\s+((?:axial|radial|unknown)(?: \(line \d{1,2}\))?)\s*$', re.I)
 STANDARD_RE = re.compile(r'(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:ppm|mg\s*/\s*l)\b', re.I)
 GENERIC_ELEMENTS = {
     'Al', 'As', 'B', 'Ba', 'Be', 'Ca', 'Cd', 'Co', 'Cr', 'Cu', 'Fe', 'Hg', 'K', 'Li', 'Mg', 'Mn',
@@ -256,13 +256,18 @@ class RunSettings:
     #              below the low standard the line through zero, above it the line through both standards.
     # 'single_standard': one standard, chosen by the size of the reading: the low one if the raw mean is at
     #                    most the switch point (high level x high_standard_boundary_fraction), else the high one.
+    # 'instrument': no correction: the instrument's concentrations are used as they are, and the blanks and the
+    #               standards measured with the samples are only checked.
     correction_model: str = 'two_point'
     # 'grubbs': Grubbs' test at 95 %, two-sided (default; the Analytical Methods Committee, Technical Brief 69 (2015),
     # recommends it in place of Dixon's); 'dixon': Dixon's Q test at 95 %. Either tests one suspect value, only for
     # results at or above the limit.
     replicate_rule: str = 'grubbs'
-    # 'percent': wavelength score = mean |S - L| / L x 100 (default); 'mg_l': mean |S - L| in mg/L (earlier).
-    channel_score: str = 'percent'
+    # 'calibration': the wavelength whose calibration standards are read back best on the instrument's own line, mean
+    #                |back - L| / L x 100 without the blank (default); 'percent' is used when the file has none.
+    # 'percent': check standards measured with the samples, mean |S - L| / L x 100, with the preference order;
+    # 'mg_l': the same with mean |S - L| in mg/L.
+    channel_score: str = 'calibration'
     # Reporting unit; '' = mg/L for liquids, mg/kg for solids.
     report_unit: str = ''
     # 'master': preference and limits from the limit table of the library for every run (default);
@@ -329,10 +334,11 @@ class Result:
     solution_mg_l: Optional[float] = None          # C in the measured solution (before dilution)
     replicate_rule: str = ''
     # Information marks (they do not change the category): 'ABOVE_RANGE' (above the highest standard, ↑)
-    # and 'STANDARD_OFF' (corrected with a standard reading more than 10 % from its nominal value, †).
+    # 'STANDARD_OFF' (a standard of this result reads more than 10 % from its nominal value, †), 'BLANK_OFF' (only
+    # without correction: the sample blank is not close to zero, ‡) and 'RECOMMENDED' (the recommended dilution, ★).
     marks: List[str] = field(default_factory=list)
     # The same sample measured at more than one dilution ("LC 27", "LC 27 100x"): the name without the
-    # dilution mark, whether this result is the one reported for the sample, and why.
+    # dilution mark, whether this result is the recommended one of the sample, and why.
     dilution_group: str = ''
     dilution_used: Optional[bool] = None
     dilution_note: str = ''
@@ -349,6 +355,10 @@ class Analysis:
     calculation_key: str = ''
     preparation: Dict[str, Any] = field(default_factory=dict)
     standard_checks: List[Dict[str, Any]] = field(default_factory=list)
+    # How the wavelength of each element was chosen ('calibration', 'check', 'analyst' or 'none'), and the calibration
+    # standards read back on the instrument's line for each wavelength (see calibration_readback).
+    channel_basis: Dict[str, str] = field(default_factory=dict)
+    calibration_scores: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass
@@ -652,6 +662,7 @@ def _standards_plain(project: Project, element: str, channel: str, sample_min: i
     vendor = bool((project.source_comparison or {}).get('export_profile'))
     if vendor and not blanks_all:
         blanks_all = [b for b in project.assignments.values() if b.role == 'Sample blank']
+    uncorrected = project.settings.correction_model == 'instrument'
     output = {}
     for lvl, candidates in sorted(by_level.items()):
         corrected = []
@@ -662,6 +673,12 @@ def _standards_plain(project: Project, element: str, channel: str, sample_min: i
                                    abs(a.sequence - (sample_min if side == 'before' else sample_max))))
             val = None
             for a in cs:
+                if uncorrected:                 # the instrument's reading itself, no blank subtracted
+                    rr = book.get((a.sequence, channel))
+                    if _has_value(rr) and math.isfinite(rr.raw_mean) and rr.raw_mean > 0:
+                        val = (a.sequence, rr.raw_mean)
+                        break
+                    continue
                 if blank_override and side in blank_override:
                     b = project.assignments[blank_override[side]]
                 else:
@@ -776,7 +793,7 @@ def _standards_for_element(project: Project, element: str, channel: str, sample_
     standard and the standards themselves show that the other side's blank fits them, that one is used
     (_blank_check; the result is then marked OTHER_BLANK)."""
     out = _standards_plain(project, element, channel, sample_min, sample_max, book)
-    if len(out) >= 2 or len(_planned_levels(project, element)) < 2:
+    if len(out) >= 2 or len(_planned_levels(project, element)) < 2 or project.settings.correction_model == 'instrument':
         return out
     for side in ('after', 'before'):
         fix = _blank_check(project, element, channel, sample_min, sample_max, book, side)
@@ -895,7 +912,8 @@ ONE_STANDARD_NOTE = ('Only the {low:g} mg/L standard was usable (the instrument 
 SOLID_UNITS = {'mg/kg': 1.0, 'mg/100 g': 0.1, 'g/kg': 0.001, '% (w/w)': 0.0001, 'µg/kg': 1000.0}
 LIQUID_UNITS = {'mg/L': 1.0, 'µg/L': 1000.0, 'g/L': 0.001}
 CORRECTION_MODELS = {'two_point': 'Calibration line through the blank, the low and the high standard',
-                     'single_standard': 'One standard, chosen by the size of the reading'}
+                     'single_standard': 'One standard, chosen by the size of the reading',
+                     'instrument': 'Instrument results with quality check (no correction with blanks or standards)'}
 REPLICATE_RULES = {'grubbs': "Grubbs' test (95 %), only at or above the limit",
                    'dixon': "Dixon's Q test (95 %), only at or above the limit"}
 REPLICATE_TEST_NAMES = {'dixon': "Dixon's Q test", 'grubbs': "Grubbs' test"}
@@ -904,7 +922,9 @@ REPLICATE_TEST_NAMES = {'dixon': "Dixon's Q test", 'grubbs': "Grubbs' test"}
 def replicate_test_name(rule):
     """The name of the outlier test of a replicate rule, for notes and reports."""
     return REPLICATE_TEST_NAMES.get(rule, "the outlier test")
-CHANNEL_SCORES = {'percent': 'Average error of the standards in %', 'mg_l': 'Average error of the standards in mg/L'}
+CHANNEL_SCORES = {'calibration': 'Calibration standards: smallest average error in % when read back on the calibration line',
+                  'percent': 'Check standards: smallest average error in % before and after the samples',
+                  'mg_l': 'Check standards: smallest average error in mg/L before and after the samples'}
 METHOD_SOURCES = {'master': 'Built-in limit table, for every run', 'method_table': "The run's own method table"}
 MASTER_NAME = 'Built-in limit table'
 
@@ -1057,16 +1077,33 @@ STANDARD_CHECK_TOLERANCE = 0.10      # a standard reading more than 10 % off its
 # The RSD of a result after the blank is subtracted (V7): a quantified result above this needs attention. At the
 # limit of quantification, LOQ = 10 s (Eurachem 2025, section 5.3; ICH Q2(R2) 3.2.3), the RSD is about 10 %.
 CORRECTED_RSD_LIMIT = 10.0
-MARK_SYMBOLS = {'ABOVE_RANGE': '\u2191', 'STANDARD_OFF': '\u2020'}
+MARK_SYMBOLS = {'RECOMMENDED': '\u2605', 'ABOVE_RANGE': '\u2191', 'STANDARD_OFF': '\u2020', 'BLANK_OFF': '\u2021'}
 
 
 def mark_symbols(r) -> str:
-    """' ↑', ' †' or ' ↑†' after a value; '' when the result has no information mark."""
+    """The information marks after a value, for example ' ★' or ' ↑†'; '' when the result has none."""
     marks = list(getattr(r, 'marks', None) or [])
     if 'ABOVE_RANGE' not in marks and any(n.startswith('Above the highest standard') for n in r.notes):
         marks.append('ABOVE_RANGE')      # results calculated before the marks existed
-    text = ''.join(MARK_SYMBOLS[m] for m in ('ABOVE_RANGE', 'STANDARD_OFF') if m in marks)
+    text = ''.join(MARK_SYMBOLS[m] for m in MARK_SYMBOLS if m in marks)
     return (' ' + text) if text else ''
+
+
+def channel_score_words(project, analysis) -> str:
+    """The rule that chose the wavelengths, in words; says so when the file had no calibration standards."""
+    rule = project.settings.channel_score
+    if rule == 'calibration' and 'calibration' not in analysis.channel_basis.values():
+        return CHANNEL_SCORES['percent'] + ' (the file has no calibration standards)'
+    return CHANNEL_SCORES.get(rule, rule)
+
+
+def standard_off_words(correction_model) -> str:
+    """What the mark † means, in words, for the correction that was used."""
+    return (('a standard reads' if correction_model == 'instrument' else 'corrected with a standard')
+            + f' more than {STANDARD_CHECK_TOLERANCE:.0%} from its nominal value')
+
+
+BLANK_OFF_WORDS = 'the sample blank is not close to zero'
 
 
 def _standards_off(d, standards, tolerance=None):
@@ -1086,12 +1123,13 @@ def _standards_off(d, standards, tolerance=None):
             continue
         (s0, v0), (s1, v1) = standards[level]
         dev = [(v0 - level) / level, (v1 - level) / level]
+        which = 'standard' if d.get('uncorrected') else 'standard used for this result'
         if max(abs(x) for x in dev) > tolerance and s0 == s1:
             # standards on one side of the samples only: one reading
-            out.append(f'The {level:g} mg/L standard used for this result reads {v0:.4g} ({100 * dev[0]:+.0f} %): more '
+            out.append(f'The {level:g} mg/L {which} reads {v0:.4g} ({100 * dev[0]:+.0f} %): more '
                        f'than {tolerance:.0%} from its nominal value; the result may be biased.')
         elif max(abs(x) for x in dev) > tolerance:
-            out.append(f'The {level:g} mg/L standard used for this result reads {v0:.4g} before ({100 * dev[0]:+.0f} %) and '
+            out.append(f'The {level:g} mg/L {which} reads {v0:.4g} before ({100 * dev[0]:+.0f} %) and '
                        f'{v1:.4g} after the samples ({100 * dev[1]:+.0f} %): more than {tolerance:.0%} from its nominal '
                        'value; the result may be biased.')
     return out
@@ -1195,15 +1233,86 @@ class CorrectionContext:
         return self._low_only[element]
 
 
+READBACK_KEY = 'calibration_readback'
+NO_READBACK_NOTE = ('The file has no calibration standards, so the wavelengths were chosen with the check standards measured '
+                    'before and after the samples.')
+
+
+def calibration_scores(project: Project) -> Dict[str, Dict[str, Any]]:
+    """The calibration standards of each wavelength read back on the instrument's own line: {wavelength: {'standards':
+    [(concentration, read back)], 'score': average error in %}}. The blank is left out. The numbers were taken from the
+    instrument database at import (spectra.calibration_readback). A wavelength worked out again with another
+    integration window has its own line, so its instrument calibration is not used."""
+    extra = project.extra_fields or {}
+    changed = extra.get(spectra.SPECTRAL_KEY) or {}
+    out = {}
+    for channel, points in (extra.get(READBACK_KEY) or {}).items():
+        if channel in changed or not points:
+            continue
+        pairs = [(float(level), float(back)) for level, back in points]
+        out[channel] = {'standards': pairs, 'score': mean(100 * abs(back - level) / level for level, back in pairs)}
+    return out
+
+
+def _with_sample_values(project, channels) -> List[str]:
+    """The wavelengths with a value for at least half of the samples (all of them when none has)."""
+    samples = {a.sequence for a in project.assignments.values() if a.role == 'Sample'}
+    counts = {c: 0 for c in channels}
+    for r in project.readings:
+        if r.channel in counts and r.sequence in samples and _has_value(r):
+            counts[r.channel] += 1
+    return [c for c in channels if 2 * counts[c] >= len(samples)] or list(channels)
+
+
+def _workable_channels(project, ctx, channels, uncorrected):
+    """For an element without standards: the wavelengths that can give results in this run (all of them when none can).
+    In a run corrected with a drift solution the wavelength needs a clear drift reading, and always a value for at least
+    half of the samples."""
+    def has_drift_reading(channel):
+        try:
+            drift_correction(project, ctx.book, channel, ctx.first)
+            return True
+        except ValueError:
+            return False
+    ready = list(channels)
+    if not uncorrected and any(a.role == 'Drift solution' for a in project.assignments.values()):
+        ready = [c for c in ready if has_drift_reading(c)] or ready
+    return _with_sample_values(project, ready)
+
+
+def _choose_on_calibration(project, channels, usable, calibration):
+    """The usable wavelength whose calibration standards are read back with the smallest average error (None when no
+    usable wavelength has them). Only wavelengths with all the calibration standards of the element are compared, so
+    a wavelength without its highest standard (for example saturated) does not win on the others. A wavelength
+    without a value for more than half of the samples (saturated in them) is left out when another one has values, and
+    of the wavelengths left, those with a limit come first."""
+    ready = _with_sample_values(project, [c for c in usable if c in calibration])
+    if not ready:
+        return None
+    most = max(len(calibration[c]['standards']) for c in ready)
+    ready = [c for c in ready if len(calibration[c]['standards']) == most]
+
+    def has_limit(c):
+        cfg = project.channels[c]
+        return (cfg.dl_mg_kg if project.settings.sample_type == SOLID_CALIBRATED else cfg.dl_mg_l) is not None
+    return min([c for c in ready if has_limit(c)] or ready, key=lambda c: (calibration[c]['score'], c))
+
+
 def choose_channels(project: Project, context: Optional[CorrectionContext] = None
                     ) -> Tuple[Dict[str, str], Dict[str, Optional[float]], List[str]]:
     """Choose the wavelength of each element from the standards of the run.
 
-    Each wavelength with standards gets a score (the average error of the standards, in % or in mg/L as the
-    rules say). The best preference-1 wavelength is used unless its score is worse than the best preference-2
+    With the rule 'calibration' it is the wavelength whose calibration standards are read back best on the instrument's
+    own line (_choose_on_calibration); an element without calibration standards in the file uses the check standards.
+    With the check standards, each wavelength gets a score (the average error of the standards, in % or in mg/L as
+    the rules say), and the best preference-1 wavelength is used unless its score is worse than the best preference-2
     wavelength by more than the margin `settings.relative_preference_tolerance`. A wavelength chosen by the
-    analyst is always used. Returns (chosen wavelength per element, score per wavelength, notes)."""
+    analyst is always used. Returns (chosen wavelength per element, check-standard score per wavelength, notes);
+    how each element was chosen is kept in `context.channel_basis`."""
     ctx = context or CorrectionContext(project)
+    uncorrected = project.settings.correction_model == 'instrument'
+    calibration = calibration_scores(project) if project.settings.channel_score == 'calibration' else {}
+    basis = ctx.channel_basis = {}
     first, last = ctx.first, ctx.last
     by_element = defaultdict(list)
     for channel, cfg in project.channels.items():
@@ -1212,7 +1321,10 @@ def choose_channels(project: Project, context: Optional[CorrectionContext] = Non
     selected = {}
     scores = {}
     warnings = []
+    if project.settings.channel_score == 'calibration' and not calibration:
+        warnings.append(NO_READBACK_NOTE)
     for element, channels in sorted(by_element.items()):
+        basis[element] = 'check'
         for channel in channels:
             standards = ctx.standards(element, channel)
             levels = sorted(standards)
@@ -1233,18 +1345,34 @@ def choose_channels(project: Project, context: Optional[CorrectionContext] = Non
             raise ValueError(f'{element}: choose only one manual channel.')
         if manual:
             selected[element] = manual[0]
+            basis[element] = 'analyst'
             warnings.append(f'{element}: explicit channel override {manual[0]}.')
             continue
         usable = [c for c in channels if scores[c] is not None]
+        if calibration:
+            # without correction a wavelength does not need the check standards
+            best = _choose_on_calibration(project, channels, channels if uncorrected else usable, calibration)
+            if best is not None:
+                selected[element], basis[element] = best, 'calibration'
+                continue
+            if usable:
+                warnings.append(f'{element}: no usable wavelength has calibration standards in the file; the wavelength '
+                                'was chosen with the check standards.')
         if usable and ctx.low_only(element) is not None:
             warnings.append(f'{element}: only the {ctx.low_only(element):g} mg/L standard is usable on every wavelength '
                             '(the higher standard has no usable value); wavelength chosen on that standard.')
         if not usable:
-            selected[element] = min(channels, key=lambda c: (project.channels[c].preference_order or 999, c))
-            if any(a.role == 'Drift solution' for a in project.assignments.values()):
+            selected[element] = min(_workable_channels(project, ctx, channels, uncorrected),
+                                    key=lambda c: (project.channels[c].preference_order or 999, c))
+            basis[element] = 'none'
+            if uncorrected:
+                warnings.append(f'{element}: no standards to compare the wavelengths; {selected[element]} is used '
+                                '(preference order, or the first by name when there is none).')
+            elif any(a.role == 'Drift solution' for a in project.assignments.values()):
                 warnings.append(f'{element}: no standards in this run, so the wavelength cannot be chosen on them; '
-                                f'{selected[element]} is used (preference order, or the first by name when there is '
-                                'none). Choose another one with the Method button if needed.')
+                                f'{selected[element]} is used (of the wavelengths with a clear drift reading and values for '
+                                'the samples, the first in the preference order, or by name when there is none). Choose '
+                                'another one with the Method button if needed.')
             else:
                 warnings.append(f'{element}: no complete valid standard pairs; retained as BLOCKED, not omitted.')
             continue
@@ -1346,6 +1474,37 @@ def _drift_corrected(reading, project, book, kept, ids, removed, initial, final,
                 low_candidate=None, high_candidate=None, threshold=None, drift_factor=f)
 
 
+NO_CORRECTION_NOTE = 'No correction: the instrument\'s result is used as it is, and the blanks and standards are only checked.'
+BLANK_OFF_START = 'The sample blank is not close to zero'
+
+
+def _uncorrected(reading, project, book, context, kept, ids, removed, initial, final, raw, sd, notes, basis):
+    """The instrument's result as it is. The sample blanks around the sample are read for the quality check only, and the
+    standards are checked by _standards_off."""
+    notes.append(NO_CORRECTION_NOTE)
+    near = None
+    try:
+        b0, b1 = _bracket_samples(project.assignments, reading.sequence, ('Sample blank', 'Both blanks'), one_side=True)
+        v0, v1 = (book[(b, reading.channel)].raw_mean for b in (b0, b1))
+        near = v0 if b0 == b1 else interpolate(reading.sequence, b0, v0, b1, v1)
+    except (KeyError, ValueError):
+        notes.append('No sample blank with a value on this wavelength, so the blank could not be checked.')
+    standards = _for_sample(context, reading.sequence).standards(reading.element, reading.channel) if context else {}
+    levels = sorted(standards)
+    low, high = (levels[0], levels[-1]) if levels else (None, None)
+    segment = None
+    if levels:
+        s_low = interpolate(reading.sequence, *standards[low][0], *standards[low][1])
+        segment = 'one standard' if low == high else 'zero-low' if raw <= s_low else 'low-high'
+    else:
+        notes.append(f'No standard of {reading.element} with a value before and after the samples, so this wavelength '
+                     'could not be checked.')
+    return dict(corrected=list(kept) if reading.replicates else [], kept=ids, removed=removed, initial=initial, final=final,
+                blank=None, factor=None, level=None, mean=raw, sd=sd, notes=notes, basis=basis, slope=None, intercept=None,
+                low_level=low, high_level=high, segment=segment, checked_blank=near, uncorrected=True,
+                low_candidate=None, high_candidate=None, threshold=None)
+
+
 def _for_sample(ctx, sequence):
     """The correction context of the segment that holds this sample (the run itself when it has one segment)."""
     pick = getattr(ctx, 'for_sample', None)
@@ -1363,12 +1522,14 @@ def _correct_sample(reading: Reading, project: Project, book: Dict[Tuple[int, st
                                                            project.settings.auto_filter and allow_removal, summary_basis,
                                                            rule=project.settings.replicate_rule, excluded=manual)
     notes = list(reading.import_notes)
-    if split_channel(reading.channel)[2] == 'unknown':
+    if split_channel(reading.channel)[2].startswith('unknown'):
         element_, wavelength_, _ = split_channel(reading.channel)
-        if any(c != reading.channel and split_channel(c)[:2] == (element_, wavelength_) for c in project.channels):
+        same = [c for c in project.channels if c != reading.channel and split_channel(c)[:2] == (element_, wavelength_)]
+        if any(not split_channel(c)[2].startswith('unknown') for c in same):
             raise ValueError('Axial/radial view not exported: confirm channel identity first.')
-        notes.append('The export does not give the view (axial or radial) of this wavelength; it is measured in one view '
-                     'only in this run, so there is nothing to confuse it with.')
+        notes.append('The file does not give the view (axial or radial) of this wavelength; '
+                     + ('it is measured more than once in this run, and the lines are told apart by their order in the file.'
+                        if same else 'it is measured in one view only in this run, so there is nothing to confuse it with.'))
     if _instrument_converted(reading) and (project.source_comparison or {}).get('export_profile'):
         raise ValueError(f'The export has two different concentrations: {reading.calibration_mean:g} mg/L in the measured '
                          f'solution and {reading.instrument_mean:g} mg/L after the instrument\'s factors, and the factors '
@@ -1393,6 +1554,8 @@ def _correct_sample(reading: Reading, project: Project, book: Dict[Tuple[int, st
     if summary_basis and not removed and reading.instrument_mean is not None and reading.replicates:
         notes.append('Unfiltered mean/SD preserve exported instrument statistics; rounded displayed replicates may not reproduce the last digits. The affine correction is applied to the statistics and to each exported replicate separately.')
     basis = 'instrument summary (unfiltered)' if summary_basis and not removed and reading.instrument_mean is not None else 'exported retained replicates'
+    if project.settings.correction_model == 'instrument':
+        return _uncorrected(reading, project, book, context, kept, ids, removed, initial, final, raw, sd, notes, basis)
     b0, b1 = _bracket_samples(project.assignments, reading.sequence, ('Sample blank', 'Both blanks'),
                               one_side=bool((project.source_comparison or {}).get('export_profile')))
     if (b0, reading.channel) not in book or (b1, reading.channel) not in book:
@@ -1577,15 +1740,16 @@ def analyze(project: Project) -> Analysis:
         raise ValueError('Unknown statistics basis.')
     if project.settings.reporting_basis not in ('as_weighed', 'dry'):
         raise ValueError('Unknown reporting basis.')
-    if project.settings.correction_model not in ('two_point', 'single_standard', 'candidates'):
+    if project.settings.correction_model not in ('two_point', 'single_standard', 'candidates', 'instrument'):
         raise ValueError('Unknown standard correction model.')
     if project.settings.replicate_rule not in REPLICATE_RULES:
         raise ValueError('Unknown replicate rule.')
-    if project.settings.channel_score not in ('percent', 'mg_l'):
+    if project.settings.channel_score not in CHANNEL_SCORES:
         raise ValueError('Unknown wavelength score.')
     ctx = CorrectionContext(project)
     selected, scores, notes = choose_channels(project, ctx)
-    analysis = Analysis(selected_channels=selected, channel_scores=scores,
+    analysis = Analysis(selected_channels=selected, channel_scores=scores, channel_basis=dict(ctx.channel_basis),
+                        calibration_scores=calibration_scores(project),
                         notes=list(project.source_warnings) + list(project.method_notes) + notes)
     book = ctx.book
     all_samples = sorted(a.sequence for a in project.assignments.values() if a.role == 'Sample')
@@ -1708,9 +1872,15 @@ def analyze(project: Project) -> Analysis:
                 elif sd_corr is not None and avg_corr and 100 * sd_corr / abs(avg_corr) > CORRECTED_RSD_LIMIT:
                     # the replicates agree as measured, but after the blank is subtracted the result is imprecise
                     flags.append('HIGH_CORRECTED_RSD')
-                    notes.append(f'After the blank is subtracted, the RSD of the replicates is '
+                    notes.append(('The RSD of the replicates is ' if d.get('uncorrected') else
+                                  'After the blank is subtracted, the RSD of the replicates is ') +
                                  f'{100 * sd_corr / abs(avg_corr):.3g} %: more than {CORRECTED_RSD_LIMIT:g} %, the RSD '
                                  'expected at the limit of quantification. The result is imprecise.')
+            near = d.get('checked_blank')
+            if near is not None and cfg.dl_mg_l is not None and abs(near) > max(cfg.dl_mg_l, 0.10 * abs(avg_corr)):
+                marks.append('BLANK_OFF')
+                notes.append(f'{BLANK_OFF_START}: it reads {near:.4g} mg/L at this sample, more than the limit '
+                             f'({cfg.dl_mg_l:g} mg/L) and more than 10 % of the result; the result may be biased.')
             top = max(_for_sample(ctx, assn.sequence).standards(element, ch) or [0])
             if top and avg_corr > top:
                 notes.append(f'Above the highest standard: {avg_corr:.4g} mg/L in the measured solution is more than the '
@@ -1797,103 +1967,143 @@ def dilution_groups(results) -> Dict[str, List[int]]:
     return out
 
 
+DILUTION_CHECK_FACTOR = 25    # a dilution can check another one only when it reads at least 25 times the limit
+NOT_CHECKED_START = 'Not checked with another dilution'
+
+
 def _dilution_choice(analysis, ctx):
-    """For each element, the result reported for a sample measured at more than one dilution:
-    1. a result inside the calibration range and above the limit; of two such results the least diluted.
-       The two are compared: when they differ by more than 10 %, the result
-       needs attention (a sign of a matrix effect);
-    2. otherwise, when all are above the highest standard, the one whose reading is nearest the highest
-       standard (the smallest extrapolation; marked above the range);
-    3. otherwise the least diluted (a result below the limit then has the lowest limit).
-    The other results stay in the review file and the detailed calculations; the report shows one result."""
+    """The recommended result (marked with a star) of each element for a sample measured at more than one dilution. All dilutions
+    are reported; the star is only advice.
+    0. When the least diluted result is below the limit, it is recommended: a dilution has a higher limit and multiplies the
+       small errors of the blank.
+    1. Of the results inside the calibration range and above the limit, the least diluted is compared with the next
+       more diluted one. When they agree within 10 %, the less diluted one is recommended; when they do not (a sign of a
+       matrix effect), the comparison goes on from the more diluted one. The more diluted solution must read at
+       least 25 times the limit, otherwise it cannot check the other one: the result reached is then recommended and
+       noted as not checked.
+    2. Otherwise, when all are above the highest standard, the one whose reading is nearest the highest
+       standard (the smallest extrapolation; marked above the range).
+    3. Otherwise the least diluted (a result below the limit then has the lowest limit).
+    A recommended result that differs by more than 10 % from another comparable dilution needs attention."""
     groups = dilution_groups(analysis.results)
     if not groups:
         return
     by_key = {(r.sequence, r.element): r for r in analysis.results}
     elements = sorted({r.element for r in analysis.results})
+    limit_pct = f'{100 * DILUTION_AGREEMENT:.0f}'
+
+    def usable(r):
+        return 'BLOCKED' not in r.flags and r.report_value is not None
+
+    def below(r):
+        return any(f.startswith('BELOW_') for f in r.flags)
+
+    def above(r):
+        return 'ABOVE_RANGE' in (r.marks or [])
+
+    def label(r):
+        return f'{r.sample_id} (dilution {r.applied_dilution:g})'
+
+    def can_check(r):
+        """The solution of this result reads far enough above the limit to check another dilution."""
+        cfg = ctx.project.channels.get(r.channel)
+        limit = None if cfg is None else (cfg.dl_mg_kg if ctx.project.settings.sample_type == SOLID_CALIBRATED else cfg.dl_mg_l)
+        return limit is not None and r.corrected_mean_mg_l is not None and r.corrected_mean_mg_l >= DILUTION_CHECK_FACTOR * limit
+
+    def difference(a, b):
+        x, y = a.report_value, b.report_value
+        diff = abs(x - y) / max(abs(x), abs(y)) if max(abs(x), abs(y)) > 0 else 0.0
+        pct = f'{100 * diff:.0f}'
+        if pct == limit_pct:
+            pct = f'{100 * diff:.1f}'              # 10.1 %, not "10 % (more than 10 %)"
+        return diff, pct
+
+    def distance(r):
+        top = max(_for_sample(ctx, r.sequence).standards(r.element, r.channel) or [0]) or None
+        c = r.corrected_mean_mg_l
+        return abs(c - top) if top and c is not None else math.inf
     for name, seqs in groups.items():
         for element in elements:
-            rs = [by_key[(q, element)] for q in seqs if (q, element) in by_key]
+            rs = [by_key[(q, element)] for q in seqs if (q, element) in by_key]      # from the least diluted
             if len(rs) < 2:
                 continue
             for r in rs:
                 r.dilution_group = name
                 r.dilution_used = False
-
-            def usable(r):
-                return 'BLOCKED' not in r.flags and r.report_value is not None
-
-            def below(r):
-                return any(f.startswith('BELOW_') for f in r.flags)
-
-            def above(r):
-                return 'ABOVE_RANGE' in (r.marks or [])
-
-            def label(r):
-                return f'{r.sample_id} (dilution {r.applied_dilution:g})'
             inside = [r for r in rs if usable(r) and not below(r) and not above(r)]
             over = [r for r in rs if usable(r) and above(r) and not below(r)]
             rest = [r for r in rs if usable(r)]
-            if inside:
-                chosen = inside[0]                              # rs is ordered from the least diluted
-                why = ('inside the calibration range and above the limit' if len(inside) == 1 else
-                       'the least diluted of the measurements inside the calibration range')
+            check, contradict = '', []
+            if rest and below(rest[0]) and not above(rest[0]):
+                chosen = rest[0]
+                why = 'the least diluted result; it is below the limit, and a dilution has a higher limit'
+                contradict = [r for r in inside if can_check(r)]
+            elif inside:
+                k, agreed = 0, None
+                while k + 1 < len(inside) and can_check(inside[k + 1]):
+                    diff, pct = difference(inside[k], inside[k + 1])
+                    if diff <= DILUTION_AGREEMENT + 1e-12:
+                        agreed = (inside[k + 1], pct)
+                        break
+                    k += 1
+                chosen = inside[k]
+                why = ('the least diluted result inside the calibration range and above the limit' if k == 0 else
+                       'the less diluted results inside the calibration range differ from the next dilution by more than '
+                       f'{limit_pct} %')
+                if agreed:
+                    check = f'It agrees within {limit_pct} % with {label(agreed[0])} ({agreed[1]} %).'
+                elif len(inside) == 1:
+                    check = (f'{NOT_CHECKED_START}: no other dilution is inside the calibration range and above the limit.')
+                elif k + 1 < len(inside):
+                    check = (f'{NOT_CHECKED_START}: {label(inside[k + 1])} reads less than {DILUTION_CHECK_FACTOR} times the '
+                             'limit (or has no limit).')
+                else:
+                    check = f'{NOT_CHECKED_START}: no more diluted result is inside the calibration range.'
             elif over and len(over) == len(rest):
-                def distance(r):
-                    top = max(_for_sample(ctx, r.sequence).standards(r.element, r.channel) or [0]) or None
-                    c = r.corrected_mean_mg_l
-                    return abs(c - top) if top and c is not None else math.inf
                 chosen = min(over, key=distance)
                 why = 'all are above the highest standard, and this one is nearest to it'
             elif rest:
                 chosen = rest[0]
                 why = 'the least diluted (none is inside the calibration range and above the limit)'
             else:
-                # no dilution gave a result: the sample keeps one row, shown as not calculated (F10)
+                # no dilution gave a result (F10)
                 chosen = rs[0]
-                why = 'no dilution gave a result, so the least diluted is shown'
+                why = 'no dilution gave a result'
             chosen.dilution_used = True
             others = [r for r in rs if r is not chosen]
-            chosen.dilution_note = (f'Reported from {label(chosen)}: {why}. Also measured: '
-                                    + '; '.join(f'{label(r)} {r.reported} {r.units}' for r in others) + '.')
+            if usable(chosen):
+                chosen.marks.append('RECOMMENDED')
+            chosen.dilution_note = (f'Recommended dilution of {name}: {label(chosen)}, {why}.' + (f' {check}' if check else '')
+                                    + ' All dilutions: ' + '; '.join(f'{label(r)} {r.reported} {r.units}' for r in rs) + '.')
             chosen.notes.insert(0, chosen.dilution_note)
             for r in others:
-                r.dilution_note = f'Not reported. {name} is reported from {label(chosen)}: {why}.'
+                r.dilution_note = f'Another dilution of {name} is recommended: {label(chosen)}, {why}.'
                 r.notes.insert(0, r.dilution_note)
-            if chosen in inside and len(inside) > 1:
-                # the reported dilution is compared with every other dilution inside the range (V6)
-                a = chosen.report_value
-                compared = []
-                for other in inside[1:]:
-                    b = other.report_value
-                    diff = abs(a - b) / max(abs(a), abs(b)) if max(abs(a), abs(b)) > 0 else 0.0
-                    pct = f'{100 * diff:.0f}'
-                    if pct == f'{100 * DILUTION_AGREEMENT:.0f}':
-                        pct = f'{100 * diff:.1f}'              # 10.1 %, not "10 % (more than 10 %)"
-                    compared.append((other, diff, pct))
-                differ = [(o, pct) for o, diff, pct in compared if diff > DILUTION_AGREEMENT + 1e-12]
-                limit_pct = f'{100 * DILUTION_AGREEMENT:.0f}'
+            if contradict:
+                chosen.flags.append('DILUTIONS_DIFFER')
+                chosen.category = result_category(chosen.flags)
+                chosen.status = ' + '.join(chosen.flags)
+                chosen.notes.insert(1, f'The recommended {label(chosen)} is below the limit, but a dilution reads at least '
+                                       f'{DILUTION_CHECK_FACTOR} times the limit: '
+                                       + '; '.join(f'{label(o)} {o.reported} {o.units}' for o in contradict)
+                                       + '. Check the sample names and dilutions.')
+            elif chosen in inside:
+                # the recommended result against every other dilution that can be compared with it (V6)
+                differ = []
+                for other in inside:
+                    if other is chosen or not can_check(other):
+                        continue
+                    diff, pct = difference(chosen, other)
+                    if diff > DILUTION_AGREEMENT + 1e-12:
+                        differ.append((other, pct))
                 if differ:
                     chosen.flags.append('DILUTIONS_DIFFER')
                     chosen.category = result_category(chosen.flags)
                     chosen.status = ' + '.join(chosen.flags)
-                    if len(inside) == 2:
-                        other, pct = differ[0]
-                        chosen.notes.insert(1, f'The two dilutions differ by {pct} % (more than {limit_pct} %): '
-                                               f'{label(chosen)} {chosen.reported}, {label(other)} {other.reported} '
-                                               f'{chosen.units}. This can be a matrix effect.')
-                    else:
-                        chosen.notes.insert(1, f'The dilutions differ (more than {limit_pct} % from the reported '
-                                               f'{label(chosen)} {chosen.reported} {chosen.units}): '
-                                               + '; '.join(f'{label(o)} {o.reported} {chosen.units} ({pct} %)'
-                                                           for o, pct in differ)
-                                               + '. This can be a matrix effect.')
-                elif len(inside) == 2:
-                    chosen.notes.insert(1, f'The two dilutions agree within {limit_pct} % ({compared[0][2]} %).')
-                else:
-                    chosen.notes.insert(1, f'The {len(inside)} dilutions inside the calibration range agree within '
-                                           f'{limit_pct} % of the reported one (largest difference '
-                                           f'{max(compared, key=lambda x: x[1])[2]} %).')
+                    chosen.notes.insert(1, f'The dilutions differ by more than {limit_pct} % from the recommended '
+                                           f'{label(chosen)} {chosen.reported} {chosen.units}: '
+                                           + '; '.join(f'{label(o)} {o.reported} {chosen.units} ({pct} %)' for o, pct in differ)
+                                           + '. This can be a matrix effect.')
 
 
 # Another wavelength for a sample without a value on the chosen one.
@@ -1962,7 +2172,10 @@ def _wavelength_fallback(project, analysis, samples, compute, book):
         others = sorted((c for c, cfg in project.channels.items()
                          if cfg.enabled and c != chosen and split_channel(c)[0] == element
                          and analysis.channel_scores.get(c) is not None),
-                        key=lambda c: (project.channels[c].preference_order or 999, analysis.channel_scores[c], c))
+                        key=lambda c: ((0, analysis.calibration_scores[c]['score'], c)
+                                       if analysis.channel_basis.get(element) == 'calibration'
+                                       and c in analysis.calibration_scores else
+                                       (project.channels[c].preference_order or 999, analysis.channel_scores[c], c)))
         if not others:
             for q in missing:
                 a_res[q].notes.append(f'No other wavelength of {element} has usable standards, so none could be used instead.')
@@ -2081,6 +2294,11 @@ def make_project(readings: Sequence[Reading], paths: Sequence[str] = (), demo: b
     pass
     pass
     importers.configure_project(project)
+    day = project.source_comparison.get('instrument_session') or {}
+    database = next((str(p) for p in paths if winlab_db.is_instrument_database(p)), None) if day else None
+    if database:
+        # the calibration standards, for choosing the wavelengths; kept in the project, so it can be reopened without the database
+        project.extra_fields[READBACK_KEY] = spectra.calibration_readback(database, day['key'])
     if project.source_comparison.get('solid_calibrated'):
         project.settings.sample_type = SOLID_CALIBRATED
         project.settings.sample_type_source = 'the export gives concentrations in the solid sample'
@@ -2094,3 +2312,4 @@ from . import spectra
 from . import importers
 from . import preparation
 from . import identification  # noqa: E402
+from . import winlab_db  # noqa: E402

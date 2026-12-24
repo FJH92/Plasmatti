@@ -1,10 +1,10 @@
 DEMO DATA - INVENTED, NOT REAL MEASUREMENTS
 
-These demo exports were made up for learning Plasmatti. No value comes from a real sample or laboratory.
+These demo files were made up for learning Plasmatti. No value comes from a real sample or laboratory.
 Each file is written in the layout of another instrument's software, so it goes through the same import as a
-real export of that software. The names of the software are used only to describe the layouts.
+real file of that software. The names of the software are used only to describe the layouts.
 
-All four files hold the same invented run: Ca 317.933 and Mg 285.213 and Na 589.592 radial, Zn 213.857 axial;
+All five files hold the same invented run: Ca 317.933 and Mg 285.213 and Na 589.592 radial, Zn 213.857 axial;
 eight water samples; standards of 1 and 100 mg/L for Ca and Na, 1 and 25 mg/L for Mg, 0.1 and 1 mg/L for Zn.
 The instrument's sensitivity drifts by +5 % during the run, and each sample has three replicates.
 
@@ -12,6 +12,8 @@ The instrument's sensitivity drifts by +5 % during the run, and each sample has 
   mg/L). The instrument's calibration solutions (type STD) give the standard concentrations; measured again as
   samples, the same names are used as standards. One blank at the start of the run; standards after every four
   samples. The internal standard rows (unit "Ratio") are left out.
+- Agilent ICP Expert worksheet: the same measurements as in the export above, in the layout of the instrument's own
+  raw file (.esws), which Plasmatti reads without an export.
 - Thermo Qtegra LabBook export: one row per solution, the lines in columns (average, SD and standard concentration),
   values in ppb, already blank-subtracted by the software. Blank and standards before, between and after the
   samples.

@@ -7,7 +7,7 @@ Demo session (liquid)             - ten water samples, with blanks and 1 and 20 
                                     layout of PerkinElmer Optima exports.
 Demo session (solid)              - the same measurements treated as digests of solid samples, with a
                                     dissolution file giving the sample masses and final volume.
-Demo session (other instruments)  - the same run in the export layouts of Agilent ICP Expert, Thermo
+Demo session (other instruments)  - the same run in the file layouts of Agilent ICP Expert, Thermo
                                     Scientific Qtegra and Teledyne Leeman Prodigy, and in Plasmatti's own
                                     CSV format.
 

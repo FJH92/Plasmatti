@@ -118,8 +118,8 @@ IMPORT_HELP = (
     'of the dissolution file, otherwise in Documents.\n\n'
     '## Other formats\n'
     'The export with all readings of every solution. The PerkinElmer CSV is recommended. A PDF report also works if '
-    'its text can be selected (not a scanned image). If you add both, Plasmatti uses the CSV and compares the PDF with '
-    'it as a check; the PDF is never added as extra readings.\n\n'
+    'its text can be selected (not a scanned image). If you add both, Plasmatti uses the CSV and does not read the '
+    'PDF.\n\n'
     'You can also choose an Excel file (XLS, XLSX or XLSM). Plasmatti checks what is inside and tells you what it '
     'found. AVG and AVG+STDEV reports are used as checks only. A file with corrected or edited results is not used as '
     'measurements.\n\n'
@@ -167,7 +167,7 @@ IMPORT_HELP = (
     'Liquid demo and Solid demo open invented example sessions (no real measurements) made to show every option of '
     'Plasmatti: water samples, or solid samples with a dissolution file (masses, "to 50 ml") and results in mg/kg. '
     'Each demo folder holds a description (ABOUT_DEMO.txt). "Demos of other instruments" opens the same invented run '
-    'in the export layouts of other instruments\' software.\n'
+    'in the file layouts of other instruments\' software.\n'
     'Choosing a measurement file from another folder starts a new session: the autosampler, dissolution and other '
     'files of the previous session are removed, and the ones next to the new file are used. A file from the same '
     'folder (for example the PDF of the same run) keeps what is already chosen.\n\nMore options: '
@@ -249,7 +249,7 @@ SELECTION_STYLE = (
     '{ background: #E8F1FB; color: #0F172A; }'
     'QPushButton:checked { background: #DCEBFA; color: #0F172A; }')
 
-MEASUREMENT_TYPES = ('.csv', '.txt', '.pdf', '.xls', '.xlsx', '.xlsm', '.xml')
+MEASUREMENT_TYPES = ('.csv', '.txt', '.pdf', '.xls', '.xlsx', '.xlsm', '.xml', '.esws')
 
 ABOUT = (f'{core.APP_NAME} {core.APP_VERSION}\nAutomatic processing of ICP-OES data.\n\n'
          'Plasmatti identifies samples, blanks and standards, chooses the wavelength, applies the blank and '
@@ -444,7 +444,7 @@ class ImportPage(Page):
         head.addStretch(1)
         v.addLayout(head)
         self.help_btn = widgets.help_row(v, self, 'Open the instrument database and choose the day, or add an exported file '
-                                   '(CSV, TXT, PDF, XLS or XLSX).', 'Import help', IMPORT_HELP)
+                                   '(CSV, TXT, PDF, XLS or XLSX) or an Agilent worksheet (ESWS).', 'Import help', IMPORT_HELP)
         rep, r = widgets.card('1   Measurements')
         row = QHBoxLayout()
         self.db_btn = QPushButton('Open instrument database (.mdb)')
@@ -506,7 +506,7 @@ class ImportPage(Page):
         self.solid_demo_btn.setToolTip('An invented session of solid samples with a dissolution file (mg/kg)')
         self.vendor_demo_btn = QToolButton()
         self.vendor_demo_btn.setText('Demos of other instruments')
-        self.vendor_demo_btn.setToolTip('The same invented run in the export layouts of other instruments\' software')
+        self.vendor_demo_btn.setToolTip('The same invented run in the file layouts of other instruments\' software')
         self.vendor_demo_btn.setPopupMode(QToolButton.InstantPopup)
         vendor_menu = QMenu(self.vendor_demo_btn)
         for name in identification.VENDOR_DEMOS:
@@ -596,6 +596,7 @@ class ImportPage(Page):
             h.name_edits, h.names_file, h.spectral_windows = {}, '', {}
         if not same_measurements:
             h.export_profile = None        # a layout described for another file is found again from the saved ones
+            h.export_unit = None           # the unit belongs to one file; it is asked again for another
         h.instrument_day = day
         self.found_notes = list(notes)
         self.session_line = ''
@@ -603,13 +604,10 @@ class ImportPage(Page):
 
     @staticmethod
     def _needs_action(note):
-        return 'is also here' in note or 'More than one' in note or 'possible replicate' in note
+        return 'More than one' in note
 
     @staticmethod
     def _hint(note):
-        if 'is also here' in note:
-            name = note.split(' is also here')[0]
-            return f'A PDF of this session ({name}) is also here. Add it for a second check (about 1 minute).'
         return note
 
     def refresh(self):
@@ -651,7 +649,7 @@ class ImportPage(Page):
         self.found_label.setText('\n'.join(hints))
         self.found_label.setVisible(bool(hints))
         if identification.is_vendor_demo(h.replicate_paths):
-            self.status.setText('Demo loaded: an invented run in the export layout of another instrument\'s software, '
+            self.status.setText('Demo loaded: an invented run in the file layout of another instrument\'s software, '
                                 'no real measurements. Click Next.')
             widgets.set_tone(self.status, 'ok')
         elif h.is_demo:
@@ -682,14 +680,14 @@ class ImportPage(Page):
 
     def pick_replicates(self):
         paths, _ = QFileDialog.getOpenFileNames(self, 'Choose an exported measurement file', '',
-                                                'Measurement files (*.csv *.txt *.pdf *.xls *.xlsx *.xlsm *.xml)')
+                                                'Measurement files (*.csv *.txt *.pdf *.xls *.xlsx *.xlsm *.xml *.esws)')
         if not paths:
             return
         if len(paths) == 1 and winlab_db.is_instrument_database(paths[0]):
             self.open_database(paths[0])
             return
         if any(Path(p).suffix.lower() not in MEASUREMENT_TYPES for p in paths):
-            widgets.ui.warn(self, 'Measurement file', 'This file type is not supported. Use a CSV, TXT, Excel or Excel XML export, or a PerkinElmer PDF report.')
+            widgets.ui.warn(self, 'Measurement file', 'This file type is not supported. Use a CSV, TXT, Excel or Excel XML export, an Agilent ICP Expert worksheet (.esws), or a PerkinElmer PDF report.')
             return
         if len({Path(p).suffix.lower() for p in paths}) != len(paths):
             widgets.ui.warn(self, 'Measurement file', 'Choose at most one file of each type.')
@@ -862,8 +860,8 @@ class ImportPage(Page):
             raise ValueError('No PerkinElmer replicate CSV/PDF export was found in this folder.')
         if len(maps) > 1:
             raise ValueError('More than one autosampler file found. Choose one manually.')
-        chosen = [found[k] for k in ('.csv', '.pdf') if k in found]
-        disc = importers.discover_run_files(chosen, include_pdf=True)
+        chosen = [found['.csv'] if '.csv' in found else found['.pdf']]   # the CSV is the source; a PDF only without it
+        disc = importers.discover_run_files(chosen)
         others = [p for p in paths if p not in chosen and p not in maps and p != disc['summary']]
         self.set_sources(chosen, maps[0] if maps else disc['autosampler'], summary=disc['summary'],
                          notes=[n for n in disc['notes'] if 'Autosampler file' not in n],
@@ -925,7 +923,7 @@ class ImportPage(Page):
         h.reset_project()
         h.paths = list(project.source_paths)
         h.dissolution_path = str((project.extra_fields.get(dissolution_files.DISSOLUTION_KEY) or {}).get('path', ''))
-        h.replicate_paths = [p for p in h.paths if Path(p).suffix.lower() in ('.csv', '.pdf', '.mdb') and p != h.dissolution_path
+        h.replicate_paths = [p for p in h.paths if Path(p).suffix.lower() in ('.csv', '.pdf', '.mdb', '.xml', '.esws') and p != h.dissolution_path
                              and 'autosampler' not in Path(p).stem.casefold()]
         saved_day = (project.source_comparison or {}).get('instrument_session') or {}
         h.instrument_day = ({'key': saved_day.get('key'), 'name': saved_day.get('name', ''),
@@ -955,9 +953,11 @@ class ImportPage(Page):
             return False
         try:
             if h.project is None or h.loaded_paths != h.paths:
-                if h.is_demo and h.dissolution_path:
+                # the demos of other instruments go through the import, like a real file of these instruments
+                own_demo = h.is_demo and not identification.is_vendor_demo(h.replicate_paths)
+                if own_demo and h.dissolution_path:
                     project = widgets.run_task(self, 'Loading the solid demo session', identification.load_solid_demo)
-                elif h.is_demo:
+                elif own_demo:
                     project = widgets.run_task(self, 'Loading the demo session', identification.load_demo)
                 else:
                     def work(paths=list(h.paths), amap=h.autosampler_path, diss=h.dissolution_path,
@@ -966,7 +966,8 @@ class ImportPage(Page):
                         details = {}
                         measured = [x for x in paths if x != diss]
                         readings, notes = importers.load_files(measured, autosampler_path=amap, details=details,
-                                                          session=session, names=names, profile=h.export_profile)
+                                                          session=session, names=names, profile=h.export_profile,
+                                                          unit=h.export_unit)
                         importers.check_sample_names(readings, bool(amap))
                         project = core.make_project(readings, measured, demo=identification.is_vendor_demo(measured), warnings=notes,
                                                     source_comparison=details)
@@ -979,7 +980,7 @@ class ImportPage(Page):
                             spectra.reapply_spectral_windows(project, db, session, windows)
                         return project
                     project = widgets.run_task(self, 'Importing measurements and identifying the run', work)
-                if h.is_demo and h.spectral_windows:
+                if own_demo and h.spectral_windows:
                     grids = spectra.demo_instrument_data(project)[1]
                     for channel, window in h.spectral_windows.items():
                         if channel in grids:
@@ -994,6 +995,12 @@ class ImportPage(Page):
             if described is None:
                 return False
             h.export_profile = described
+            return self.validatePage()
+        except vendor_exports.VendorUnitMissing as exc:
+            unit = widgets.ask_export_unit(self, exc.path, exc.examples)
+            if unit is None:
+                return False
+            h.export_unit = unit
             return self.validatePage()
         except Exception as exc:
             widgets.ui.warn(self, 'Could not import the run', exc)
@@ -1148,8 +1155,8 @@ def grouped_standard_checks(checks, tolerance=None, group_from=3):
         names = ', '.join(sorted(e for e, _ in items))
         where = f' (measurement {seq})' if seq is not None else ''
         lines.append(f'<b>The {level:g} mg/L standard {when} the samples{where} reads {size} for {len(items)} elements:</b> '
-                     f'{_html.escape(names)}. Probably one problem with that vial or measurement; results of these elements '
-                     'are corrected with it, the more so the closer a sample was measured to it.')
+                     f'{_html.escape(names)}. Probably one problem with that vial or measurement; the results of these '
+                     'elements may be biased, the more so the closer a sample was measured to it.')
         covered.update((e, level, when) for e, _ in items)
     for c in checks:
         rest = [when for when in ('before', 'after') if abs(c[when + '_pct']) > tol
@@ -1168,18 +1175,22 @@ def flag_words(r, rsd_limit=3.0):
     """Plain words for the status flags of one result."""
     words = []
     if getattr(r, 'dilution_used', None) is False:
-        words.append('not reported (another dilution of this sample is reported)')
+        words.append('another dilution of this sample is recommended')
     elif getattr(r, 'dilution_used', None):
-        words.append('reported for this sample (measured at more than one dilution)')
+        words.append('recommended dilution of this sample (\u2605)'
+                     + (', not checked with another dilution' if core.NOT_CHECKED_START in r.dilution_note else ''))
     if above_highest(r):
         words.append('above the highest standard (\u2191, extrapolated; dilute and measure again)')
     if 'STANDARD_OFF' in (getattr(r, 'marks', None) or []):
-        words.append('corrected with a standard more than 10 % from its nominal value (\u2020)')
+        words.append(core.standard_off_words(r.correction_model) + ' (\u2020)')
+    if 'BLANK_OFF' in (getattr(r, 'marks', None) or []):
+        words.append(core.BLANK_OFF_WORDS + ' (\u2021)')
     for f in r.flags:
         if f.startswith('BELOW_'):
             words.append(f'below the limit ({f[6:]} {widgets.numeric_text(r.dl)} {r.units})')
         elif f == 'HIGH_CORRECTED_RSD':
-            words.append(f'imprecise after blank subtraction (RSD above {core.CORRECTED_RSD_LIMIT:g} %)')
+            words.append(('imprecise' if r.correction_model == 'instrument' else 'imprecise after blank subtraction')
+                         + f' (RSD above {core.CORRECTED_RSD_LIMIT:g} %)')
         elif f == 'BLOCKED':
             words.append('not calculated')
         elif f.startswith('MISSING_'):
@@ -1299,7 +1310,10 @@ def result_explanation(r, rsd_limit=3.0):
             mean_used = r.original_mean
             label = "Mean of the replicates (the instrument's own mean)" if reps else 'Mean (from the instrument file)'
         drift_note = next((n for n in r.notes if n.startswith(core.DRIFT_NOTE_START)), '')
-        if drift_note:
+        if r.correction_model == 'instrument':
+            steps.append(f'{label}: {g(mean_used)} mg/L. This is the instrument\'s own result in the measured solution. It is '
+                         'not corrected; the blanks and standards were only checked.')
+        elif drift_note:
             steps.append(f'{label}: {g(mean_used)} mg/L. ' + e(drift_note)
                          + f' Result: {g(r.corrected_mean_mg_l)} mg/L in the measured solution.')
         else:
@@ -1384,9 +1398,16 @@ RESULTS_HELP = (
     'Below the limit is a normal outcome, not an error. Near zero the replicates scatter a lot, so a high RSD on a '
     'below-limit result is expected; such results count as "below limit". Their flag stays in the details and in the '
     'export.\n'
+    '★ after a value: the sample was measured at more than one dilution, and this is the dilution Plasmatti recommends '
+    'for this element. It is the least diluted result that is inside the calibration range, above the limit, and agrees '
+    'within 10 % with the next dilution. The next dilution can check it only when it reads at least 25 times the limit; '
+    'otherwise the explanation of the result says "not checked". When the least diluted result is below the limit, '
+    'the star is on that one. All dilutions are exported, and the choice is yours.\n'
     '↑ after a value: above the highest standard (extrapolated); dilute the sample and measure again.\n'
     '† after a value: corrected with a standard that reads more than 10 % from its nominal value; the result may be '
-    'biased. Both marks are information: the colour of the result does not change. They are also shown in the '
+    'biased.\n'
+    '‡ after a value: only for results without correction: the sample blank is not close to zero.\n'
+    'These marks are information: the colour of the result does not change. They are also shown in the '
     'exported workbooks and in the Remarks column.\n'
     'When the chosen wavelength has no value for one sample (for example saturated), the sample is calculated on '
     'another wavelength of the same element, but only if that wavelength agrees with the chosen one on the other '
@@ -1406,7 +1427,8 @@ RESULTS_HELP = (
     '## Changing something\n'
     'Click an earlier step in the list on the left (for example "4. Calculation rules"), change it, and click Next '
     'until you are back here; the results are calculated again. "More" (bottom right) opens the identification of '
-    'samples, blanks and standards, the method and wavelengths, all processing notes and the wavelength scores.')
+    'samples, blanks and standards, the method and wavelengths, and all processing notes. "Choice of wavelengths" shows '
+    'every wavelength of every element with the numbers that decided the choice.')
 
 
 EXPORT_HELP = (
@@ -1417,8 +1439,8 @@ EXPORT_HELP = (
     '## The five files\n'
     'ICP results - review.xlsx: the results for checking, in the report layout, coloured as '
     'on the Results page, with remarks and a Notes sheet.\n'
-    'ICP results - report.xlsx: the results for the researcher on one sheet, in the same layout without colours, '
-    'remarks or marks, with the numbers stored rounded as shown, and how to cite Plasmatti. For solid samples it shows mg/kg only, with one limit per '
+    'ICP results - report.xlsx: the results for the researcher on one sheet, in the same layout without colours '
+    'or remarks, with the numbers stored rounded as shown, every dilution of a sample on its own row (★ = recommended), and how to cite Plasmatti. For solid samples it shows mg/kg only, with one limit per '
     'element: the average of the samples\' limits, rounded up. When the limits differ too much (for example results '
     'from different dilutions), the limit of each sample is listed under the table.\n'
     'Detailed explanations.docx: every calculation in words and formulas: the rules, the wavelength choice, the '
@@ -2909,12 +2931,14 @@ class ResultsPage(Page):
         menu.addSeparator()
         self.act_compare = menu.addAction('Compare with a workbook')
         self.act_notes = menu.addAction('All processing notes')
-        self.act_channels = menu.addAction('Wavelength selection scores')
         self.adv_btn.setMenu(menu)
         self.plots_btn = QPushButton('Advanced tools (plots)')
         self.plots_btn.setToolTip('Replicates, standards, drift and the instrument calibration as plots. Nothing there changes a result.')
         tools.addWidget(self.save_btn)
+        self.channels_btn = QPushButton('Choice of wavelengths')
+        self.channels_btn.setToolTip('Every wavelength of every element with the numbers that decided the choice.')
         tools.addStretch(1)
+        tools.addWidget(self.channels_btn)
         tools.addWidget(self.plots_btn)
         tools.addWidget(self.adv_btn)
         v.addLayout(tools)
@@ -2932,7 +2956,7 @@ class ResultsPage(Page):
         self.plots_btn.clicked.connect(self.open_plots)
         self.act_compare.triggered.connect(self.compare)
         self.act_notes.triggered.connect(self.show_notes)
-        self.act_channels.triggered.connect(self.show_channels)
+        self.channels_btn.clicked.connect(self.show_channels)
 
     def initializePage(self):
         self.recalculate()
@@ -3043,8 +3067,9 @@ class ResultsPage(Page):
                     f'{len(checks)} standard{"" if len(checks) == 1 else "s"} more than '
                     f'{core.STANDARD_CHECK_TOLERANCE:.0%} from the nominal value</p>'
                     f'<ul style="margin:2px 0 2px -20px;">{items}</ul>{more}'
-                    '<p style="margin:2px 0;">Results corrected with these standards may be biased. Nothing was changed; '
-                    'this is listed in the export.</p>')
+                    '<p style="margin:2px 0;">' + ('The results' if self.project.settings.correction_model == 'instrument'
+                                                    else 'Results corrected with these standards')
+                    + ' may be biased. Nothing was changed; this is listed in the export.</p>')
             self._card(text, info=True)
             summary.append(f'{len(checks)} standard{"" if len(checks) == 1 else "s"} more than '
                            f'{core.STANDARD_CHECK_TOLERANCE:.0%} off')
@@ -3171,7 +3196,7 @@ class ResultsPage(Page):
         if not self._matches(r):
             bg, fg = '#FFFFFF', '#CBD5E1'
         elif getattr(r, 'dilution_used', None) is False:
-            bg, fg = '#F1F5F9', '#94A3B8'          # another dilution of this sample is reported
+            bg, fg = '#F8FAFC', '#475569'          # another dilution of this sample is recommended
         item.setBackground(QColor(bg))
         item.setForeground(QColor(fg))
         item.setToolTip(f'{r.report_name}, {r.element}: {r.reported} {r.units} - '
@@ -3230,7 +3255,7 @@ class ResultsPage(Page):
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 bg, fg = core.CATEGORY_COLOURS[core.screen_category(r)]
                 if getattr(r, 'dilution_used', None) is False:
-                    bg, fg = '#F1F5F9', '#94A3B8'      # another dilution of this sample is reported
+                    bg, fg = '#F8FAFC', '#475569'      # another dilution of this sample is recommended
                     if c in (2, 3):
                         item.setForeground(QColor(fg))
                 item.setBackground(QColor(bg))
@@ -3432,13 +3457,7 @@ class ResultsPage(Page):
         a = self.host.analysis
         if a is None:
             return
-        lines = []
-        for ch, cfg in sorted(self.project.channels.items()):
-            sel = ' <- selected' if a.selected_channels.get(ch.split()[0]) == ch else ''
-            score = a.channel_scores.get(ch)
-            lines.append(f'{ch:28} pref {cfg.preference_order or "-":>2}   score {"-" if score is None else f"{score:.4g}":>9} mg/L'
-                         f'   limit {widgets.numeric_text(cfg.dl_mg_l) or "-"} {cfg.limit_kind}{sel}')
-        self._text_dialog('Channel selection (mean absolute blank-corrected standard difference)', '\n'.join(lines))
+        widgets.WavelengthChoiceDialog(self.project, a, self).exec()
 
     def nextId(self):
         return EXPORT
@@ -3585,6 +3604,7 @@ class PlasmattiWizard(QWizard):
         self.instrument_day = None          # the day chosen in the instrument database: {'key', 'name', 'label'}
         self.name_edits = {}                # sample names edited for a database import: {measurement: name}
         self.export_profile = None          # how to read another instrument's export, when described by the user
+        self.export_unit = None             # the unit of its concentrations, when the export gives none
         self.names_file = ''                # an autosampler file whose names were loaded into that table
         self.spectral_windows = {}          # wavelengths worked out again from the spectra: {wavelength: window}
         self.loaded_paths = []
@@ -3789,7 +3809,8 @@ class PlasmattiWizard(QWizard):
                                   default_yes=True, yes='Export', no='Back to the results'):
             return
         if (self.report or {}).get('review_only') and not widgets.ui.ask(
-                self, 'Export for review only', 'The CSV and the PDF of this run did not agree, and you chose to continue. '
+                self, 'Export for review only', 'The AVG+STDEV workbook of this run did not agree with the measurements, and '
+                'you chose to continue. '
                 'The exported files are marked "for review only" until this is resolved.',
                 default_yes=False, yes='Export for review', no='Cancel'):
             return

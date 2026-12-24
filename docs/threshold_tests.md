@@ -6,7 +6,7 @@ These tests support the thresholds of the calculation rules (article, Table 3 an
 
 Data: archived PerkinElmer Optima runs that Plasmatti processes without questions: 27 distinct runs (24 from the archive folders, 3 found only in the instrument database). Runs found in both, or twice in the archive, are counted once. Every sample was calculated on every wavelength that has a score (Plasmatti 1.0.0, general version; the program's results were not changed for this test).
 
-### 1. Margin for keeping the preferred wavelength (default 10 %)
+### 1. Margin for keeping the preferred wavelength when it is chosen with the check standards (default 10 %)
 
 274 element-runs have a preference-1 and a preference-2 wavelength with a score. The ratio score(best preference 1) / score(best preference 2) has a median of 1.00 (quartiles 0.84 to 1.21). The preferred line scores as well or better in 133 of them.
 

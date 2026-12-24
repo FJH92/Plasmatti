@@ -11,6 +11,7 @@ import tempfile
 from . import core
 from . import methods
 from . import winlab_db
+from . import vendor_exports
 from . import importers
 from . import preparation
 from . import dissolution_files
@@ -43,14 +44,23 @@ def build_parser():
     p.add_argument('--archive')
     p.add_argument('--run', help='Exact run path from the history command')
     p.add_argument('--demo', action='store_true', help='Use the invented demo session (dilutions from the sample names accepted).')
-    p.add_argument('--replicates', nargs='+', help='One replicate CSV and/or one replicate PDF, or the instrument database (results.mdb)')
+    p.add_argument('--replicates', nargs='+', help='One replicate CSV or PDF (given both, the CSV is used and the PDF is not read), the instrument database (results.mdb), an Agilent ICP Expert worksheet (.esws), or the export of another instrument')
     p.add_argument('--day', help='Day to import from the instrument database: its name ("02122026 - Name") or date (02.12.2026)')
+    p.add_argument('--unit', choices=[u for u, _ in vendor_exports.UNITS_TO_CHOOSE],
+                   help='Unit of the concentrations, for an export of another instrument that gives none')
     p.add_argument('--autosampler', help='Autosampler XLS, XLSX, or CSV mapping')
     p.add_argument('--output', required=True, help='Folder in which a new, uniquely named output folder is created')
     p.add_argument('--method', help='Exact bundled method label or XLS/XLSX/CSV method file (complete replacement)')
     p.add_argument('--no-filter', action='store_true')
     p.add_argument('--outlier-test', choices=sorted(core.REPLICATE_RULES),
                    help="Test for outlying replicates: grubbs (Grubbs' test, default) or dixon (Dixon's Q test), both at 95 %%")
+    p.add_argument('--correction', choices=sorted(core.CORRECTION_MODELS),
+                   help='two_point: calibration line through the blank, the low and the high standard (default); single_standard: '
+                        'one standard, chosen by the size of the reading; instrument: no correction, the blanks and standards are '
+                        'only checked')
+    p.add_argument('--wavelength-choice', choices=sorted(core.CHANNEL_SCORES),
+                   help='calibration: calibration standards read back on the calibration line (default; needs the instrument '
+                        'database); percent or mg_l: check standards measured before and after the samples')
     g = p.add_argument_group('sample preparation (required unless already established)')
     g.add_argument('--sample-type', choices=['Liquid', 'Solid', 'Solid calibrated'],
                    help='Confirm the sample type ("Solid calibrated": calibrated with solid standards, results already in the solid)')
@@ -140,7 +150,14 @@ def cli_main(argv=None):
             details = {}
             mdb = [x for x in paths if winlab_db.is_instrument_database(x)]
             session = winlab_db.find_session(mdb[0], args.day) if mdb and args.day else None
-            readings, notes = importers.load_files(paths, autosampler_path=autosampler, details=details, session=session)
+            try:
+                readings, notes = importers.load_files(paths, autosampler_path=autosampler, details=details,
+                                                       session=session, unit=args.unit)
+            except vendor_exports.VendorUnitMissing as exc:
+                raise ValueError(f'{exc} Give the unit with --unit.') from None
+            if args.unit and not details.get('export_profile'):
+                raise ValueError('--unit is only for the export of another instrument\'s software. PerkinElmer files and '
+                                 'Plasmatti\'s own CSV format have a fixed unit.')
             importers.check_sample_names(readings, bool(autosampler))
             project = core.make_project(readings, paths, False, notes, source_comparison=details)
         if args.method:
@@ -160,6 +177,10 @@ def cli_main(argv=None):
             st.replicate_rule = args.outlier_test
         if args.no_filter:
             st.auto_filter = False
+        if args.correction:
+            st.correction_model = args.correction
+        if args.wavelength_choice:
+            st.channel_score = args.wavelength_choice
         if args.retain_legacy_assignments:
             identification.keep_legacy_assignments(project)
         report = identification.inspect_run(project)

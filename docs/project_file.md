@@ -45,7 +45,7 @@ This page describes the file of Plasmatti 1.0.0 (schema `plasmati-project-2`). T
 | `source_comparison` | object | Comparisons between sources of the same run (for example the replicate file and an AVG+STDEV workbook) and, for exports of other instruments, the recognised export layout (`export_profile`). |
 | `decision_log` | list of objects | Every decision, in order. Each entry has an `action` (for example `preparation_confirmed`, `calculation_rules`, `master_table_applied`), a UTC `time`, and the values that were decided, with the reason where one was given. |
 | `migration_notes` | list of text | Notes written when the file was opened from an older layout or with unknown fields. |
-| `extra_fields` | object | Further information that is not part of a fixed field: `dissolution_file` (the dissolution file that gave the masses of solid samples), `spectral_windows` (wavelengths worked out again with another integration window), and saved fields that this version does not know. |
+| `extra_fields` | object | Further information that is not part of a fixed field: `dissolution_file` (the dissolution file that gave the masses of solid samples), `spectral_windows` (wavelengths worked out again with another integration window), `calibration_readback` (per wavelength, the instrument's calibration standards without the blank as pairs of the nominal concentration and the concentration read back on the instrument's line, taken from the instrument database), and saved fields that this version does not know. |
 
 ## `Reading`: one measurement of one wavelength (`readings`)
 
@@ -116,7 +116,7 @@ This page describes the file of Plasmatti 1.0.0 (schema `plasmati-project-2`). T
 | `requester` | text | Who asked for the analysis. |
 | `method` | text | Name of the limit table or method table applied. |
 | `rsd_limit` | number | Not used. Kept so that project files of earlier versions still open. |
-| `relative_preference_tolerance` | number | Margin for keeping the preferred wavelength, as a fraction (0.10 = 10 %): the preferred wavelength is used unless its score is worse than the best second choice by more than this. |
+| `relative_preference_tolerance` | number | Margin for keeping the preferred wavelength when it is chosen with the check standards, as a fraction (0.10 = 10 %): the preferred wavelength is used unless its score is worse than the best second choice by more than this. |
 | `high_standard_boundary_fraction` | number | With the one-standard correction: the low standard is used when the reading is at most this fraction of the high standard's concentration (default 0.50). |
 | `auto_filter` | true or false | True: outlying replicates are tested and can be removed. False: all replicates are kept. |
 | `statistics_basis` | text | `instrument_when_unfiltered`: the instrument's own mean and SD are used unless a replicate was removed. `exported_replicates` is kept only to recalculate older projects. |
@@ -125,8 +125,8 @@ This page describes the file of Plasmatti 1.0.0 (schema `plasmati-project-2`). T
 | `boundary_policy` | text | With the one-standard correction, when both standards give an acceptable result: `review` (the analyst chooses) or `legacy_low_first` (the low standard, as in older projects). |
 | `sample_type_source` | text | Where the sample type came from (for example the run folder name or the analyst). Empty means not yet confirmed. |
 | `reporting_basis` | text | Solids: `as_weighed` (default) or `dry` (uses the moisture of each sample). |
-| `correction_model` | text | `two_point`: calibration line through the blank, the low and the high standard (default). `single_standard`: one standard, chosen by the size of the reading. `candidates`: one standard, the analyst asked when unclear (older projects only). |
+| `correction_model` | text | `two_point`: calibration line through the blank, the low and the high standard (default). `single_standard`: one standard, chosen by the size of the reading. `instrument`: no correction; the instrument's results are used and the blanks and standards are only checked. `candidates`: one standard, the analyst asked when unclear (older projects only). |
 | `replicate_rule` | text | `grubbs`: Grubbs' test at 95 %, two-sided (four to thirty replicates; default); `dixon`: Dixon's Q test at 95 % (four to ten replicates). Either removes at most one outlying replicate, only for results at or above the limit. |
-| `channel_score` | text | How wavelengths are scored on the standards: `percent` (average error in %, default) or `mg_l` (average error in mg/L). |
+| `channel_score` | text | How the wavelength of each element is chosen: `calibration` (default; smallest average error in % of the calibration standards read back on the instrument's line, among the wavelengths with a value for at least half of the samples; `percent` is used when the file has none), `percent` (check standards measured with the samples, average error in %) or `mg_l` (check standards, average error in mg/L). |
 | `report_unit` | text | Unit of the reported results, for example `mg/L`, `µg/L`, `mg/kg`, `mg/100 g`, `% (w/w)`. Empty means mg/L for liquids and mg/kg for solids. |
 | `method_source` | text | `master`: preference order and limits from the built-in limit table (default). `method_table`: from the run's own method table. |

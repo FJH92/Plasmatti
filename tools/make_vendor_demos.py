@@ -1,8 +1,13 @@
 """Invented demo exports in the layouts of other instruments' software (general version of Plasmatti).
 No value comes from a real sample or laboratory. Usage: python make_vendor_demos.py OUT_DIR"""
+import csv
+import datetime
 import random
 import sys
+import zipfile
 from pathlib import Path
+
+from binary_format_writer import contents, stored
 
 OUT = Path(sys.argv[1])
 OUT.mkdir(parents=True, exist_ok=True)
@@ -86,6 +91,43 @@ def agilent():
     (OUT / 'Agilent ICP Expert export (invented).csv').write_text(header + ''.join(rows), encoding='utf-8')
 
 
+# ---------------------------------------------------------------- Agilent ICP Expert worksheet (the raw file)
+def agilent_worksheet():
+    """The run of the Agilent export above, stored as a worksheet (.esws). Only the parts that Plasmatti reads are written."""
+    with open(OUT / 'Agilent ICP Expert export (invented).csv', encoding='utf-8', newline='') as f:
+        rows = list(csv.DictReader(f))
+    reference = len(LINES)
+    lines = [{'Id': i, 'ElementSymbol': el, 'Wavelength': {'value': float(wl)}, 'Label': f'{el} {view}',
+              'ConditionSetID': 1 if view == 'axial' else 2, 'LineType': {'value__': 0},
+              'InternalStandardElementWavelengthId': reference} for i, (el, (wl, view)) in enumerate(LINES.items())]
+    lines.append({'Id': reference, 'ElementSymbol': 'Y', 'Wavelength': {'value': 371.029}, 'Label': 'Y', 'ConditionSetID': 1,
+                  'LineType': {'value__': 1}, 'InternalStandardElementWavelengthId': None})
+    parts = {'Method/MeasurementConditionSets': [{'ID': 1, 'ViewingMode': {'value__': 0}}, {'ID': 2, 'ViewingMode': {'value__': 1}}],
+             'Method/Standards': [{'ElementName': el, 'UnitName': 'ppb' if el == 'Zn' else 'ppm'} for el in (*LINES, 'Y')],
+             'Method/NewElementWavelengths': lines}
+    defined, number = [], 0
+    for start in range(0, len(rows), len(lines)):
+        block = rows[start:start + len(lines)]
+        key, standard = f'solution-{number}', block[0]['Type'] == 'STD'
+        defined.append({'Key': key, 'Name': block[0]['Label'], 'Weight': 1.0, 'Volume': 1.0, 'Dilution': 1.0})
+        measured_lines = []
+        for i, r in enumerate(block):
+            values = [float(r[f'Concentration Replicate {k}']) for k in (1, 2, 3)]
+            measured_lines.append({
+                'ElementWavelengthId': i, 'HasBeenMeasured': True, 'ConcentrationCalculator': {'average': float(r['Concentration'])},
+                'Replicates': [{'IsIncluded': True, 'Concentration': v, 'ConcentrationPreWeightVolumeDilution': None,
+                                'OverrangeFlag': {'value__': 100}} for v in values]})
+        parts[f'ResultsNew/WithoutRecalc/Solutions/Solution{number}'] = {
+            'SolutionDefinitionKey': key, 'SolutionKey': f'measurement-{number}', 'Solutiontype': {'value__': 3 if standard else 1}, 'Measurements': measured_lines,
+            'MeasurementDate': datetime.datetime.strptime(block[0]['Date Time'], '%d/%m/%Y %H:%M:%S')}
+        number += 1
+    parts['Method/SampleSolutionDefinitions'] = defined
+    with zipfile.ZipFile(OUT / 'Agilent ICP Expert worksheet (invented).esws', 'w', zipfile.ZIP_DEFLATED) as z:
+        for name, value in parts.items():
+            z.writestr(zipfile.ZipInfo(name, (2026, 12, 17, 9, 0, 0)), stored(value), zipfile.ZIP_DEFLATED)
+        z.writestr(zipfile.ZipInfo('[Content_Types].xml', (2026, 12, 17, 9, 0, 0)), contents(parts), zipfile.ZIP_DEFLATED)
+
+
 # ---------------------------------------------------------------- Thermo Qtegra LabBook (one row per solution)
 def qtegra():
     labels = {el: f'{el} {wl} {{{100 + i}}} ({view.capitalize()})' for i, (el, (wl, view)) in enumerate(LINES.items())}
@@ -146,11 +188,11 @@ def generic():
 
 ABOUT = """DEMO DATA - INVENTED, NOT REAL MEASUREMENTS
 
-These demo exports were made up for learning Plasmatti. No value comes from a real sample or laboratory.
+These demo files were made up for learning Plasmatti. No value comes from a real sample or laboratory.
 Each file is written in the layout of another instrument's software, so it goes through the same import as a
-real export of that software. The names of the software are used only to describe the layouts.
+real file of that software. The names of the software are used only to describe the layouts.
 
-All four files hold the same invented run: Ca 317.933 and Mg 285.213 and Na 589.592 radial, Zn 213.857 axial;
+All five files hold the same invented run: Ca 317.933 and Mg 285.213 and Na 589.592 radial, Zn 213.857 axial;
 eight water samples; standards of 1 and 100 mg/L for Ca and Na, 1 and 25 mg/L for Mg, 0.1 and 1 mg/L for Zn.
 The instrument's sensitivity drifts by +5 % during the run, and each sample has three replicates.
 
@@ -158,6 +200,8 @@ The instrument's sensitivity drifts by +5 % during the run, and each sample has 
   mg/L). The instrument's calibration solutions (type STD) give the standard concentrations; measured again as
   samples, the same names are used as standards. One blank at the start of the run; standards after every four
   samples. The internal standard rows (unit "Ratio") are left out.
+- Agilent ICP Expert worksheet: the same measurements as in the export above, in the layout of the instrument's own
+  raw file (.esws), which Plasmatti reads without an export.
 - Thermo Qtegra LabBook export: one row per solution, the lines in columns (average, SD and standard concentration),
   values in ppb, already blank-subtracted by the software. Blank and standards before, between and after the
   samples.
@@ -176,6 +220,7 @@ Invented true values in the measured solutions (mg/L):
 
 if __name__ == '__main__':
     agilent()
+    agilent_worksheet()
     qtegra()
     prodigy()
     generic()

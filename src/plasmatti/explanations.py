@@ -125,6 +125,29 @@ def _standard_blank_for(project, standard_seq, first, last):
     return max(blanks, key=lambda b: b.sequence) if blanks else None
 
 
+def _correction_text(w, st, model):
+    """The blank subtraction and the correction with the standards, for the rules of the run."""
+    w('  B(i)       sample blank at measurement i, linear between the sample blanks before (a) and after (b)')
+    w('             the samples:  B(i) = B(a) + (i - a)/(b - a) × (B(b) - B(a));   y = x̄ - B(i)')
+    w('  S          corrected standard reading = standard reading - the standard blank measured before it')
+    w('  S_L(i)     reading of the standard with nominal level L at measurement i (linear between before and after):')
+    w('             S_L(i) = S_before + (i - p)/(q - p) × (S_after - S_before),  p, q = standard measurements')
+    if model == 'two_point':
+        w('  Correction: calibration line through the blank (0), the low (L1) and the high (L2) standard:')
+        w('             if y ≤ S_L1(i):  C = y × L1 / S_L1(i)                              (line through zero and L1)')
+        w('             if y > S_L1(i):  C = L1 + (y - S_L1(i)) × (L2 - L1) / (S_L2(i) - S_L1(i))   (line through L1 and L2)')
+        w('             i.e. y = a × C + b with slope a = (S_L2 - S_L1)/(L2 - L1) and intercept b = S_L1 - a × L1.')
+        w('             s is divided by the slope of the line used. When the kept replicates lie on both sides of')
+        w('             S_L1(i), each replicate is converted with its own line; C and SD are their mean and SD.')
+    elif model == 'single_standard':
+        w(f'  Correction: one standard. T = {_n(st.high_standard_boundary_fraction)} × high level. If the raw mean x̄ ≤ T the low')
+        w('             standard is used, otherwise the high one (unless the analyst chose). f = S_L(i) / L;  C = y / f.')
+    else:
+        w(f'  Correction: one standard, asking when unclear. f_L(i) = S_L(i) / L;  C_low = y / f_low;  C_high = y / f_high;')
+        w(f'             T = {_n(st.high_standard_boundary_fraction)} × high level. Low if only C_low ≤ T; high if only C_high > T;')
+        w('             otherwise the analyst decides.')
+
+
 def _rules_text(w, st, solid, dry, unit):
     model, rule = st.correction_model, st.replicate_rule
     w('SYMBOLS AND RULES (settings of this run)')
@@ -146,25 +169,14 @@ def _rules_text(w, st, solid, dry, unit):
         w('             Used only when the result without removal is above the limit; otherwise all replicates are kept.')
     w('             If nothing is removed, the instrument\'s own mean and SD are used (they have more digits')
     w('             than the exported replicates); otherwise x̄ and s are recalculated from the kept replicates.')
-    w('  B(i)       sample blank at measurement i, linear between the sample blanks before (a) and after (b)')
-    w('             the samples:  B(i) = B(a) + (i - a)/(b - a) × (B(b) - B(a));   y = x̄ - B(i)')
-    w('  S          corrected standard reading = standard reading - the standard blank measured before it')
-    w('  S_L(i)     reading of the standard with nominal level L at measurement i (linear between before and after):')
-    w('             S_L(i) = S_before + (i - p)/(q - p) × (S_after - S_before),  p, q = standard measurements')
-    if model == 'two_point':
-        w('  Correction: calibration line through the blank (0), the low (L1) and the high (L2) standard:')
-        w('             if y ≤ S_L1(i):  C = y × L1 / S_L1(i)                              (line through zero and L1)')
-        w('             if y > S_L1(i):  C = L1 + (y - S_L1(i)) × (L2 - L1) / (S_L2(i) - S_L1(i))   (line through L1 and L2)')
-        w('             i.e. y = a × C + b with slope a = (S_L2 - S_L1)/(L2 - L1) and intercept b = S_L1 - a × L1.')
-        w('             s is divided by the slope of the line used. When the kept replicates lie on both sides of')
-        w('             S_L1(i), each replicate is converted with its own line; C and SD are their mean and SD.')
-    elif model == 'single_standard':
-        w(f'  Correction: one standard. T = {_n(st.high_standard_boundary_fraction)} × high level. If the raw mean x̄ ≤ T the low')
-        w('             standard is used, otherwise the high one (unless the analyst chose). f = S_L(i) / L;  C = y / f.')
+    if model == 'instrument':
+        w('  Correction: none. C = x̄, the concentration from the instrument\'s own calibration. The sample blanks and the')
+        w('             standards measured before and after the samples are only checked: a standard more than '
+          f'{100 * core.STANDARD_CHECK_TOLERANCE:.0f} %')
+        w('             from its nominal value is marked \u2020, and a sample blank that reads more than the limit and more than')
+        w('             10 % of the result is marked \u2021.')
     else:
-        w(f'  Correction: one standard, asking when unclear. f_L(i) = S_L(i) / L;  C_low = y / f_low;  C_high = y / f_high;')
-        w(f'             T = {_n(st.high_standard_boundary_fraction)} × high level. Low if only C_low ≤ T; high if only C_high > T;')
-        w('             otherwise the analyst decides.')
+        _correction_text(w, st, model)
     w('  D          additional dilution of the sample')
     if solid:
         w('  m, V       sample mass (g) and final solution volume (mL)' + ('; dry mass m_dry = m × (1 - moisture/100)' if dry else ''))
@@ -180,9 +192,16 @@ def _rules_text(w, st, solid, dry, unit):
     w('             A result below the limit is reported as "<limit" with SD "n/a".')
     w('  Rounding   results below 10: 3 decimals; below 100: 2; below 1000: 1; otherwise 0. SD: one more decimal.')
     w('             The rule is applied in mg/L or mg/kg; in another unit the decimals move with the unit.')
-    unit_s = '%' if st.channel_score == 'percent' else 'mg/L'
-    expr = '|S - L| / L × 100' if st.channel_score == 'percent' else '|S - L|'
-    w(f'  Wavelength choice: score = mean of {expr} over the low and the high standard, before and after')
+    unit_s = '%' if st.channel_score != 'mg_l' else 'mg/L'
+    expr = '|S - L| / L × 100' if st.channel_score != 'mg_l' else '|S - L|'
+    if st.channel_score == 'calibration':
+        w('  Wavelength choice: the calibration standards of the instrument (level L, without the blank) are read back on the')
+        w('             instrument\'s own calibration line. Average error = mean of |read back - L| / L × 100 (%). The')
+        w('             wavelength with the smallest average error is used, among those with all the calibration')
+        w('             standards of the element (and with a limit, when any has one). A wavelength without a value for more')
+        w('             than half of the samples (saturated in them) is not used when another one has values.')
+        w('             An element without calibration standards in the file is chosen with the check standards:')
+    w(f'  {"Check standards:  " if st.channel_score == "calibration" else "Wavelength choice:"} score = mean of {expr} over the low and the high standard, before and after')
     w(f'             the samples ({unit_s}; smaller is better). The best preference-1 wavelength is kept unless its')
     w(f'             score is more than {_n(100 * st.relative_preference_tolerance)} % worse than the best preference-2 wavelength.')
     w('  Preference and limits: ' + core.METHOD_SOURCES.get(st.method_source, st.method_source) + '.')
@@ -265,8 +284,26 @@ def calculation_model(project, analysis):
         w(rule)
         channels = sorted(c for c in project.channels if core.split_channel(c)[0] == element and project.channels[c].enabled)
         w('Wavelength choice')
+        on_calibration = analysis.channel_basis.get(element) == 'calibration'
+        el['basis'] = analysis.channel_basis.get(element, 'check')
+        readback = (project.extra_fields or {}).get(core.READBACK_KEY) or {}
         for ch in channels:
             cfg = project.channels[ch]
+            if on_calibration:
+                points = [] if ch in windows else (readback.get(ch) or [])
+                row = {'channel': ch, 'preference': cfg.preference_order, 'terms': [], 'score': None, 'chosen': ch == chosen,
+                       'readback': points}
+                el['channels'].append(row)
+                tail = '   <- chosen' if ch == chosen else ''
+                if not points:
+                    w(f'  {ch:<24}: no calibration standards on this wavelength' + tail)
+                    continue
+                errors = [100 * abs(back - lvl) / lvl for lvl, back in points]
+                row['score'] = sum(errors) / len(errors)
+                w(f'  {ch:<24}: ' + ', '.join(f'{_n(lvl)} mg/L reads {_n(back)}' for lvl, back in points) + ';  ('
+                  + ' + '.join(f'{x:.2f}' for x in errors) + f')/{len(errors)} = {_n(row["score"], 4)} %' + tail)
+                check(f'average error of {ch}', row['score'], (analysis.calibration_scores.get(ch) or {}).get('score'))
+                continue
             stds = ctx.standards(element, ch)
             levels = sorted(stds)
             pref = f'preference {cfg.preference_order}' if cfg.preference_order else 'no preference'
@@ -278,7 +315,7 @@ def calculation_model(project, analysis):
             elif len(levels) >= 2 or (levels and analysis.channel_scores.get(ch) is not None):
                 terms = [(lvl, v) for lvl in sorted({levels[0], levels[-1]}) for _, v in stds[lvl]]
                 row['terms'] = [(lvl, v, 100 * (v - lvl) / lvl, abs(v - lvl)) for lvl, v in terms]
-                if st.channel_score == 'percent':
+                if st.channel_score != 'mg_l':
                     score = sum(100 * abs(v - lvl) / lvl for lvl, v in terms) / len(terms)
                     row['score'] = score
                     parts = ' + '.join(f'{100 * abs(v - lvl) / lvl:.2f}' for lvl, v in terms)
@@ -301,12 +338,13 @@ def calculation_model(project, analysis):
         cfg = project.channels[chosen]
         w('')
         stds = ctx.standards(element, chosen)
-        w(f'Standards ({chosen}); S = reading - standard blank')
+        uncorrected = st.correction_model == 'instrument'
+        w(f'Standards ({chosen}); ' + ('S = reading (checked only)' if uncorrected else 'S = reading - standard blank'))
         for lvl in sorted(stds):
             fix = getattr(ctx, 'blank_fixes', {}).get((element, chosen), {})
             for label, (seq, value) in zip(('before', 'after '), stds[lvl]):
                 a = names.get(seq)
-                b = _standard_blank_for(project, seq, first, last)
+                b = None if uncorrected else _standard_blank_for(project, seq, first, last)
                 if fix and fix['side'] == label.strip():
                     # this side's own standard blank read as much as a standard; the other side's was used
                     b = project.assignments.get(fix['used_seq'], b)
@@ -357,9 +395,14 @@ def _choice_sentence(project, analysis, channels, chosen):
     """Why this wavelength was used (the same rule as plasmati_core.choose_channels)."""
     sc = analysis.channel_scores
     tol = project.settings.relative_preference_tolerance
-    u = ' %' if project.settings.channel_score == 'percent' else ''
+    u = ' %' if project.settings.channel_score != 'mg_l' else ''
     if chosen and project.channels[chosen].manual_select:
         return f'Used: {chosen}, chosen by the analyst.'
+    basis = analysis.channel_basis.get(core.split_channel(chosen)[0]) if chosen else ''
+    if basis == 'calibration':
+        return _calibration_sentence(project, analysis, channels, chosen)
+    if basis == 'none' and project.settings.correction_model == 'instrument':
+        return f'Used: {chosen} (no standards to compare the wavelengths).'
     usable = [c for c in channels if sc.get(c) is not None]
     one = [c for c in usable if project.channels[c].preference_order == 1]
     two = [c for c in usable if project.channels[c].preference_order == 2]
@@ -382,6 +425,33 @@ def _choice_sentence(project, analysis, channels, chosen):
     if one:
         return f'Only preference-1 wavelengths have complete standards; the best one is used: {chosen}'
     return f'No preference-1 wavelength has complete standards; the lowest score is used: {chosen}'
+
+
+def _calibration_sentence(project, analysis, channels, chosen):
+    """The choice with the calibration standards, worked out again here."""
+    cal = analysis.calibration_scores
+    ready = {c: cal[c] for c in channels if c in cal
+             and (project.settings.correction_model == 'instrument' or analysis.channel_scores.get(c) is not None)}
+    samples = [a.sequence for a in project.assignments.values() if a.role == 'Sample']
+    values = {(r.sequence, r.channel) for r in project.readings
+              if not r.instrument_error and (r.replicates or r.instrument_mean is not None)}
+    filled = {c: x for c, x in ready.items() if sum((q, c) in values for q in samples) >= len(samples) / 2}
+    ready = filled or ready
+    most = max((len(x['standards']) for x in ready.values()), default=0)
+    full = {c: x['score'] for c, x in ready.items() if len(x['standards']) == most}
+    solid_calibrated = project.settings.sample_type == core.SOLID_CALIBRATED
+    limited = {c: x for c, x in full.items()
+               if (project.channels[c].dl_mg_kg if solid_calibrated else project.channels[c].dl_mg_l) is not None}
+    pool = limited or full
+    expected = min(pool, key=lambda c: (pool[c], c)) if pool else None
+    if expected != chosen:
+        return f'Used: {chosen}. CHECK: the rule written here would give {expected}.'
+    text = f'Smallest average error of the calibration standards: {_n(full[chosen], 4)} %. Used: {chosen}'
+    better = [c for c in channels if c in cal and c not in pool and cal[c]['score'] < full[chosen]]
+    if better:
+        text += ('. Not compared: ' + ', '.join(better) + ' (without all the calibration standards, without a value for '
+                 'more than half of the samples, without a limit, or without usable check standards for the correction)')
+    return text
 
 
 def _explain_result(w, check, flag, project, analysis, ctx, r, cfg, solid, dry, unit, rec=None):
@@ -488,7 +558,16 @@ def _explain_result(w, check, flag, project, analysis, ctx, r, cfg, solid, dry, 
         w('')
         return
     drift_model = any(n.startswith(core.DRIFT_NOTE_START) for n in r.notes)
-    if drift_model:
+    if st.correction_model == 'instrument':
+        C, local, s_override = xbar, 1.0, None
+        rec['segment'] = 'instrument'
+        w(f'  No correction: C = x̄ = {_n(C)} mg/L (the instrument\'s own calibration)')
+        levels = sorted(core._for_sample(ctx, r.sequence).standards(r.element, r.channel))
+        high = levels[-1] if levels else math.inf
+        for n in r.notes:
+            if n.startswith(core.BLANK_OFF_START):
+                w('  ' + n)
+    elif drift_model:
         try:
             b0, b1 = core._bracket_samples(project.assignments, r.sequence, ('Sample blank', 'Both blanks'),
                                            one_side=True)

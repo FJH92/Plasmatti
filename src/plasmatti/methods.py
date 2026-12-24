@@ -347,6 +347,8 @@ def master_channels(measured, record, tol=WAVELENGTH_TOLERANCE_NM):
     out = {}
     for ch in measured:
         el, wl, view = core.split_channel(ch)
+        if not view.startswith('unknown'):
+            view = view.split(' (line ')[0]        # the same line and view with another internal standard has the same limit
         try:
             wl = float(wl)
         except ValueError:

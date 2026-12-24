@@ -8,7 +8,7 @@ import importlib as _importlib
 
 from . import resources as _resources
 
-_MODULES = ['resources', 'tables', 'recognition', 'core', 'vendor_exports', 'methods', 'winlab_db', 'spectra', 'importers', 'preparation', 'dissolution_files', 'identification', 'history', 'workbooks', 'explanations', 'word_report', 'build', 'cli', 'gui.widgets', 'gui.wizard', 'app']
+_MODULES = ['resources', 'tables', 'recognition', 'core', 'nrbf', 'icp_expert', 'vendor_exports', 'methods', 'winlab_db', 'spectra', 'importers', 'preparation', 'dissolution_files', 'identification', 'history', 'workbooks', 'explanations', 'word_report', 'build', 'cli', 'gui.widgets', 'gui.wizard', 'app']
 for _name in _MODULES:
     if _name.startswith('gui.') and not _resources.HAVE_QT:
         continue

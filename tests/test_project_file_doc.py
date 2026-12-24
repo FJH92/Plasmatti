@@ -58,6 +58,7 @@ class ProjectFileDocumentation(unittest.TestCase):
             self.assertIn(f'`{role}`', DOC)
         self.assertIn(f'`{P.DISSOLUTION_KEY}`', DOC)
         self.assertIn(f'`{P.SPECTRAL_KEY}`', DOC)
+        self.assertIn(f'`{P.READBACK_KEY}`', DOC)
 
     def test_no_nan_and_same_results_after_opening(self):
         text = self.path.read_text(encoding='utf-8')

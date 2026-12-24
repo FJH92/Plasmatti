@@ -146,7 +146,8 @@ def remarks_for(results):
     for r in results:
         if r.category in ('attention', 'blocked'):
             words = {'ONE_STANDARD': 'only the low standard usable, extrapolated',
-                     'HIGH_CORRECTED_RSD': f'imprecise after blank subtraction (RSD above {core.CORRECTED_RSD_LIMIT:g} %)',
+                     'HIGH_CORRECTED_RSD': ('imprecise' if r.correction_model == 'instrument' else
+                                            'imprecise after blank subtraction') + f' (RSD above {core.CORRECTED_RSD_LIMIT:g} %)',
                      'OTHER_WAVELENGTH': f'calculated on {r.channel} (no value on the chosen wavelength)',
                      'OTHER_BLANK': 'standards corrected with the standard blank from the other side of the samples',
                      'DILUTIONS_DIFFER': 'the dilutions differ by more than 10 % (possible matrix effect)'}
@@ -224,18 +225,30 @@ COMMON_LIMIT_SPREAD = 1.5      # one limit per element only when the highest is 
 
 def report_rows(analysis):
     """The rows of the results workbooks: [(sequence, name)] in measurement order and {row: {element: result}}.
-    A sample measured at more than one dilution has one row, named without the dilution mark, with the
-    reported result of each element (_dilution_choice)."""
-    head = {}
-    for name, seqs in core.dilution_groups(analysis.results).items():
-        for q in seqs:
-            head[q] = (seqs[0], name)
+    Every dilution of a sample has its own row; the recommended result of each element carries a star
+    (_dilution_choice)."""
     by_sample = defaultdict(dict)
     for r in analysis.results:
-        if r.dilution_used is False:
-            continue
-        by_sample[head.get(r.sequence, (r.sequence, r.report_name))][r.element] = r
+        by_sample[(r.sequence, r.report_name)][r.element] = r
     return sorted(by_sample, key=lambda k: k[0]), by_sample
+
+
+def dilution_lines(analysis):
+    """The lines under the table that explain the star, and which recommended results could not be checked."""
+    starred = [r for r in analysis.results if 'RECOMMENDED' in (r.marks or [])]
+    if not starred:
+        return []
+    lines = ['\u2605 after a value: the dilution Plasmatti recommends for this element of the sample. All dilutions are shown. '
+             f'The star is on the least diluted result that agrees within {100 * core.DILUTION_AGREEMENT:.0f} % with the next dilution, '
+             'or on the least diluted result when that one is below the limit.']
+    open_ = defaultdict(list)
+    for r in starred:
+        if core.NOT_CHECKED_START in r.dilution_note:
+            open_[r.dilution_group].append(r.element)
+    if open_:
+        lines.append('Recommended, but not checked with another dilution: '
+                     + '; '.join(f'{name} ({", ".join(sorted(els))})' for name, els in open_.items()) + '.')
+    return lines
 
 
 def common_solid_limits(project, analysis):
@@ -277,10 +290,14 @@ def _mark_format(fmt, symbols):
 def _mark_words(r):
     """The information marks of one result in words."""
     words = []
+    if 'RECOMMENDED' in (getattr(r, 'marks', None) or []):
+        words.append('recommended dilution (\u2605)')
     if '\u2191' in core.mark_symbols(r):
         words.append('above the highest standard (\u2191)')
     if 'STANDARD_OFF' in (getattr(r, 'marks', None) or []):
-        words.append(f'corrected with a standard more than {core.STANDARD_CHECK_TOLERANCE:.0%} from its nominal value (\u2020)')
+        words.append(core.standard_off_words(r.correction_model) + ' (\u2020)')
+    if 'BLANK_OFF' in (getattr(r, 'marks', None) or []):
+        words.append(core.BLANK_OFF_WORDS + ' (\u2021)')
     if 'LIMIT_WINDOW' in (getattr(r, 'marks', None) or []):
         words.append('limit determined with the instrument\'s window; confirm it for the new window')
     return words
@@ -311,7 +328,9 @@ def _remarks(results, common=None):
     low = ', '.join(f'{r.element}: only the low standard usable' for r in results
                     if any(n.startswith('Only the ') and 'standard was usable' in n for n in r.notes)
                     and 'ONE_STANDARD' not in r.flags)
-    dil = ', '.join(f'{r.element} from {r.sample_id}' for r in results if r.dilution_used)
+    unchecked = ', '.join(r.element for r in results if 'RECOMMENDED' in (r.marks or [])
+                          and core.NOT_CHECKED_START in r.dilution_note)
+    dil = f'recommended, but not checked with another dilution: {unchecked}' if unchecked else ''
     window = ', '.join(r.element for r in results if 'LIMIT_WINDOW' in (r.marks or []))
     window = f'{window}: limit determined with the instrument\'s window; confirm it for the new window' if window else ''
     return '; '.join(x for x in [out, marks, low, dil, window] if x)
@@ -413,7 +432,8 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
                 continue
             value, sd, numeric = _quant(r, solution=(block == 'solution'))
             symbols = core.mark_symbols(r) if block == 'main' else ''
-            lim = (common.get(el) if block == 'main' and r.channel == analysis.selected_channels.get(el) else None)
+            lim = (common.get(el) if block == 'main' and r.channel == analysis.selected_channels.get(el)
+                   and r.dilution_used is not False else None)
             own_limit = False
             if lim is not None and 'BLOCKED' not in r.flags:
                 # one limit for the element (the average of the samples' limits, rounded up): below it is
@@ -544,13 +564,17 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
         first.append('DEMO: invented data, not real measurements.')
     if ((project.automatic_run or {}).get('last_check') or {}).get('review_only'):
         first.append('FOR REVIEW ONLY: the CSV and PDF exports of this run did not agree; resolve this before reporting.')
+    off_words = core.standard_off_words(project.settings.correction_model)
     if not colour:
         shown_marks = {m for r in analysis.results for m in core.mark_symbols(r).strip()}
-        if shown_marks:
-            lines.append('  '.join(text for sym, text in (
-                ('\u2191', '\u2191 after a value: above the highest standard (extrapolated).'),
-                ('\u2020', f'\u2020 after a value: corrected with a standard more than {core.STANDARD_CHECK_TOLERANCE:.0%} '
-                           'from its nominal value.')) if sym in shown_marks))
+        other_marks = '  '.join(text for sym, text in (
+            ('\u2191', '\u2191 after a value: above the highest standard (extrapolated).'),
+            ('\u2020', f'\u2020 after a value: {off_words}.'),
+            ('\u2021', f'\u2021 after a value: {core.BLANK_OFF_WORDS}.')) if sym in shown_marks)
+        if other_marks:
+            lines.append(other_marks)
+        if any(isinstance(r.report_sd, float) for r in analysis.results):
+            lines.append('SD is the spread of the replicate readings of one solution. It is not the total uncertainty of the result.')
         # black and white: only the limit meaning and, for solids, how the mg/kg limit of each sample is calculated
         if solid and project.settings.limit_policy == 'sample_specific':
             if any(v is not None for v in common.values()):
@@ -575,8 +599,15 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
                              'a result below it is shown as "< limit".')
         lines.append('SD (stdev.) is the corrected within-measurement replicate SD, not a combined measurement uncertainty.')
         lines.append('\u2191 after a value: above the highest standard (extrapolated; dilute and measure again).  '
-                     f'\u2020 after a value: corrected with a standard more than {core.STANDARD_CHECK_TOLERANCE:.0%} from its nominal value. '
-                     'Both are information; see the Remarks.')
+                     f'\u2020 after a value: {off_words}.  '
+                     + (f'\u2021 after a value: {core.BLANK_OFF_WORDS}.  ' if project.settings.correction_model == 'instrument' else '')
+                     + 'These marks are information; see the Remarks.')
+    lines.extend(dilution_lines(analysis))
+    if project.settings.correction_model == 'instrument':
+        lines.append('These are the instrument\'s own results. They are not corrected with the blanks and standards measured with '
+                     'the samples; those were only checked.')
+    else:
+        lines.append('The results are corrected with the blanks and standards measured with the samples.')
     windows = (project.extra_fields or {}).get(spectra.SPECTRAL_KEY) or {}
     used = sorted(c for c in windows if any(r.channel == c for r in analysis.results))
     if used and colour:         # the review workbook only; the report holds only the results
@@ -631,7 +662,7 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
         ('Standard correction', core.CORRECTION_MODELS.get(st.correction_model, st.correction_model)),
         ('Outlying replicates', core.REPLICATE_RULES.get(st.replicate_rule, st.replicate_rule)
          + ('' if st.auto_filter else ' (switched off)')),
-        ('Choosing the wavelength', core.CHANNEL_SCORES.get(st.channel_score, st.channel_score)),
+        ('Choosing the wavelength', core.channel_score_words(project, analysis)),
         ('Preference and limits from', core.METHOD_SOURCES.get(st.method_source, st.method_source)),
         ('How to cite Plasmatti', core.APP_CITATION_TEXT),
     ]
@@ -664,7 +695,8 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
     if checks:
         info.append((f'Standards more than {core.STANDARD_CHECK_TOLERANCE:.0%} from their nominal value',
                      ' '.join(core.standard_check_text(c) for c in checks)
-                     + ' Results corrected with these standards may be biased; please review.'))
+                     + (' The results may be biased; please review.' if st.correction_model == 'instrument' else
+                        ' Results corrected with these standards may be biased; please review.')))
     for k, v in info:
         notes.append([k, v])
     notes.append([])
@@ -717,6 +749,33 @@ def grouped_attention(flagged, limit=12, show=4):
         rows.append((element, f'{core.CATEGORY_LABELS[category]}: {status} - {len(names)} result(s): ' +
                      ', '.join(names[:show]) + extra + '. Individual records are in the detailed workbook.'))
     return rows
+
+
+def _wavelength_sheet(wb, project, analysis):
+    """'Wavelength choice': the calibration standards of every wavelength read back on the instrument's own line, best
+    first, with a star on the wavelength used. Written only when the file has calibration standards."""
+    from openpyxl.styles import Font
+    scores = analysis.calibration_scores
+    if not scores:
+        return
+    ws = wb.create_sheet('Wavelength choice')
+    levels = sorted({level for x in scores.values() for level, _ in x['standards']})
+    ws.append(['Element', 'Wavelength', 'Used'] + [f'{level:g} mg/L reads' for level in levels]
+              + ['Average error (%)', 'Chosen by'])
+    words = {'calibration': 'calibration standards', 'check': 'check standards', 'analyst': 'analyst', 'none': 'preference order'}
+    for element in element_order(project, analysis):
+        used = analysis.selected_channels.get(element)
+        channels = [c for c, cfg in project.channels.items() if core.split_channel(c)[0] == element and cfg.enabled]
+        for c in sorted(channels, key=lambda c: (c not in scores, scores.get(c, {}).get('score', 0), c)):
+            back = dict(scores[c]['standards']) if c in scores else {}
+            ws.append([element, c, '\u2605' if c == used else ''] + [back.get(level, '-') for level in levels]
+                      + [scores[c]['score'] if c in scores else 'no calibration', words.get(analysis.channel_basis.get(element), '') if c == used else ''])
+            for k in range(len(levels)):
+                ws.cell(ws.max_row, 4 + k).number_format = '0.000'
+            ws.cell(ws.max_row, 4 + len(levels)).number_format = '0.00'
+            if c == used:
+                for cell in ws[ws.max_row]:
+                    cell.font = Font(bold=True)
 
 
 def write_detailed_workbook(project, analysis, path, prep_status=None, ident_summary=''):
@@ -793,8 +852,9 @@ def write_detailed_workbook(project, analysis, path, prep_status=None, ident_sum
                    r.solution_value, r.solution_sd, core.CATEGORY_LABELS.get(r.category, r.category),
                    core.CORRECTION_MODELS.get(r.correction_model, r.correction_model), r.cal_slope, r.cal_intercept,
                    r.solution_mg_l, core.REPLICATE_RULES.get(r.replicate_rule, r.replicate_rule), r.units])
+    _wavelength_sheet(wb, project, analysis)
     ranks = wb.create_sheet('Channel selection')
-    ranks.append(['Element', 'Channel', 'Mean abs standard difference ' + ('%' if project.settings.channel_score == 'percent' else 'mg/L'), 'Preference order',
+    ranks.append(['Element', 'Channel', 'Mean abs standard difference ' + ('%' if project.settings.channel_score != 'mg_l' else 'mg/L'), 'Preference order',
                   'Selected', 'Solution limit mg/L', 'Stored solid limit mg/kg', 'Limit kind', 'Source table', 'Source SHA256'])
     for ch, cfg in sorted(project.channels.items()):
         ranks.append([core.split_channel(ch)[0], ch, analysis.channel_scores.get(ch), cfg.preference_order,
@@ -866,10 +926,10 @@ def write_results_csv(analysis, path):
     """Write the results to a new CSV file, with the citation as the last row."""
     with open(path, 'x', encoding='utf-8-sig', newline='') as fh:
         writer = csv.writer(fh)
-        writer.writerow(['Sample', 'Element', 'Wavelength / view', 'Result', 'SD', 'Units', 'Status', 'Category'])
+        writer.writerow(['Sample', 'Element', 'Wavelength / view', 'Result', 'SD', 'Units', 'Status', 'Category', 'Marks'])
         for r in analysis.results:
             writer.writerow([_csv_safe(r.report_name), r.element, r.channel, r.reported, r.sd_display, r.units,
-                             r.status, r.category])
+                             r.status, r.category, '; '.join(_mark_words(r))])
         # the citation in every output file (G1): a last row after an empty one, so the header row stays the first
         writer.writerow([])
         writer.writerow(['How to cite Plasmatti', core.APP_CITATION_TEXT])
@@ -906,6 +966,7 @@ def write_audit(project, analysis, path, prep_status=None):
         'input_notes': [{'sequence': r.sequence, 'channel': r.channel, 'notes': r.import_notes,
                          'summary_source': os.path.basename(r.summary_source)} for r in project.readings if r.import_notes],
         'selected_channels': analysis.selected_channels, 'channel_scores': analysis.channel_scores,
+        'channel_basis': analysis.channel_basis, 'calibration_scores': analysis.calibration_scores,
         'warnings': analysis.notes, 'standard_checks': getattr(analysis, 'standard_checks', []),
         'results': [asdict(r) for r in analysis.results],
         'category_counts': {k: sum(r.category == k for r in analysis.results) for k in core.CATEGORY_LABELS},

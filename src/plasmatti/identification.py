@@ -495,25 +495,21 @@ def _view_question(project, item):
 
 
 def source_problems(project):
-    """Discrepancies of the optional secondary source, from the structured comparison."""
+    """Discrepancies between the measurements and an AVG+STDEV workbook of the same run, from the structured
+    comparison. A replicate PDF is never compared with the CSV: the CSV is the measurement source, so nothing
+    depends on the PDF (comparisons saved by earlier versions are ignored)."""
     problems = []
     comp = project.source_comparison or {}
     for item in comp.get('comparisons', []):
-        if item.get('ignored'):
-            continue  # an unrelated optional summary: reported in the notes, nothing to decide
+        if item.get('ignored') or item.get('kind') != 'summary':
+            continue  # an unrelated optional summary is reported in the notes; a PDF comparison no longer counts
         if item.get('failed'):
-            kind = 'Summary' if item.get('kind') == 'summary' else 'PDF'
-            problems.append(f'{kind} cross-check FAILED for {item.get("secondary", kind)}: {item["failed"]}')
+            problems.append(f'Summary cross-check FAILED for {item.get("secondary", "summary")}: {item["failed"]}')
             continue
         for cat, n in item.get('counts', {}).items():
             if n:
-                problems.append(f'{item.get("secondary", "PDF")}: {cat.replace("_", " ")} discrepancies: {n}')
+                problems.append(f'{item.get("secondary", "summary")}: {cat.replace("_", " ")} discrepancies: {n}')
                 problems.extend('    ' + d for d in item.get('details', {}).get(cat, [])[:3])
-    if not comp:
-        # Projects saved by early development builds only have text notes.
-        problems = [w for w in project.source_warnings if
-                    'csv/pdf discrepancy' in w.casefold() or 'pdf cross-check failed' in w.casefold() or
-                    (w.casefold().startswith('source note:') and ('.csv' in w.casefold() or '.pdf' in w.casefold()))]
     return problems
 
 
@@ -545,7 +541,7 @@ def _blocks_question(project, blocks):
             'answer No and correct its role.')
 
 
-def acknowledge_source(project, token, reason='Primary CSV retained; discrepancy reviewed.'):
+def acknowledge_source(project, token, reason='Main measurement file kept; discrepancy reviewed.'):
     """Record that the analyst reviewed a difference between two sources of the same run (the result is then
     marked as for review only)."""
     state = state_for(project)
@@ -1159,6 +1155,7 @@ def solid_demo_paths():
 VENDOR_DEMO_DIR = resources.demo_folder('vendor')    # written here when used
 VENDOR_DEMOS = {          # menu text: data file (invented data in the layouts of other instruments' software)
     'Agilent ICP Expert export': 'Agilent ICP Expert export (invented).csv',
+    'Agilent ICP Expert worksheet (raw file)': 'Agilent ICP Expert worksheet (invented).esws',
     'Thermo Qtegra LabBook export': 'Thermo Qtegra LabBook export (invented).csv',
     'Teledyne Leeman Prodigy export': 'Teledyne Leeman Prodigy export (invented).csv',
     'Table with one row per replicate': 'Table with one row per replicate (invented).csv',
