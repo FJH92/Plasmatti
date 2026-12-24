@@ -149,6 +149,24 @@ class DissolutionCellNotANumber(unittest.TestCase):         # F6
         self.assertIn('cell C3', P.describe(info, match))
 
 
+class QuestionNamesTheStandardAsWritten(unittest.TestCase):
+    def test_capital_letters_are_kept(self):
+        import copy
+        from plasmatti import core, identification, importers
+        paths = identification.demo_paths()
+        readings, notes = importers.load_files(paths, autosampler_path=paths[1])
+        new = []
+        for r in readings:
+            r = copy.copy(r)
+            r.sample_id = r.sample_id.replace('Ca+Cu+Fe+K+Mg+Na+Pb+Zn', 'SS028228')
+            r.mapped_sample_id = ''
+            new.append(r)
+        project = core.make_project(new, paths, demo=True, warnings=notes)
+        texts = [i['message'] for i in identification.inspect_run(project)['issues'] if i['kind'] == 'standard_group']
+        self.assertEqual(len(texts), 1)
+        self.assertTrue(texts[0].startswith('What does the standard "SS028228" contain?'), texts[0][:80])
+
+
 class CommandLineKeepsSavedRules(unittest.TestCase):        # V9
     def test_saved_settings_are_kept(self):
         project = P.load_demo(prepared=True)

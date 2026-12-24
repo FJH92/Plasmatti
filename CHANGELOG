@@ -28,4 +28,4 @@
 * An internal standard given in percent in a Qtegra export no longer turns a run of solutions into a run of solids.
 * An export of another instrument that gives no unit for its concentrations is no longer refused: the user is asked for the unit (`--unit` on the command line), and the import notes say which unit was given. An export that holds only zeros without a unit (a run that was not calibrated in the instrument software) is refused with this reason.
 * A real run (anonymised, 86 samples) with its processing by hand and by Plasmatti, in `examples/real`.
-* 191 automatic tests, run on Python 3.10, 3.13 and 3.15.
+* 192 automatic tests, run on Python 3.10, 3.13 and 3.15.

@@ -980,7 +980,8 @@ def inspect_run(project):
             singles[seqs[0]] = row_problems[seqs[0]]
             continue
         labels = sorted({project.assignments[s].sample_id for s in seqs})
-        add('standard_group', f'What does the standard "{family}" contain?\nPlasmatti could not find this standard in its library, so it does not know which elements it contains or their concentration.\n'
+        written = re.search(re.escape(family), labels[0], re.I)      # the name as the instrument file writes it
+        add('standard_group', f'What does the standard "{written[0] if written else family}" contain?\nPlasmatti could not find this standard in its library, so it does not know which elements it contains or their concentration.\n'
             f'It was measured {len(seqs)} times: ' + ', '.join(labels) + '.\nEnter the elements and their concentration once. Plasmatti uses them for all these measurements.', seqs)
     for sequence, messages in sorted(singles.items()):
         add('row', '\n'.join(messages), [sequence])
