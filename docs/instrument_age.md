@@ -1,8 +1,8 @@
 # Age of the ICP-OES instruments in recent research papers
 
 Question: how old are the ICP-OES instrument models used in research published from 2023 to 2026? This page
-supports one sentence of the article (Section 4): older instrument models remain common, so a program that works on
-exported files is also useful to laboratories that use them.
+is background information and is not used in the article: older instrument models remain common, so a program that
+works on exported files is also useful to laboratories that use them.
 
 ## Method
 
