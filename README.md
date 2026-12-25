@@ -53,6 +53,7 @@ Plasmatti carries out these steps through a guided wizard that needs no programm
 * `tools/make_vendor_demos.py` – writes the invented demonstration exports of other instruments
 * `docs/project_file.md` – description of the project file, field by field
 * `docs/threshold_tests.md` – the thresholds of the calculation rules tested on archived instrument runs
+* `docs/time_estimate.md` – the estimated time of processing a session by hand
 * `docs/method_library.md` – how to use your own limit table, and what the built-in one is for
 * `examples/real/` – a real ICP-OES run (anonymised) with its processing by hand and by Plasmatti (see its README.txt)
 * `tests/` – automatic tests
