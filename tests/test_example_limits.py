@@ -112,6 +112,8 @@ class ExampleLimits(unittest.TestCase):
         importers.apply_method_source(project, methods.library_of_table(table))
         self.assertTrue(methods.has_limits(project))
         self.assertEqual(core.limit_table_words(project), methods.OWN_TABLE_NAME)
+        self.assertEqual(project.settings.method, methods.OWN_TABLE_NAME)       # not the name of the built-in table
+        self.assertEqual(core.method_name(project.settings), '')
         self.assertFalse(self.own.exists())
         self.assertFalse(methods.has_limits(real_run(self.folder)))
         methods.make_library(table)

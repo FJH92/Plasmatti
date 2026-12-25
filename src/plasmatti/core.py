@@ -928,11 +928,12 @@ CHANNEL_SCORES = {'calibration': 'Calibration standards: smallest average error 
                   'mg_l': 'Check standards: smallest average error in mg/L before and after the samples'}
 MASTER_NAME = 'Built-in limit table'                # example values: used only for the demos
 NO_LIMIT_TABLE = 'No limit table'                   # a real run of a user who has not given limits
+OWN_TABLE_NAME = 'Own limit table'                  # the limit table of the user
 
 
 def method_name(settings):
     """The name of the instrument method of the run, or '' when none is known."""
-    return '' if settings.method in (MASTER_NAME, NO_LIMIT_TABLE) else settings.method
+    return '' if settings.method in (MASTER_NAME, NO_LIMIT_TABLE, OWN_TABLE_NAME) else settings.method
 
 
 def limit_table_words(project):

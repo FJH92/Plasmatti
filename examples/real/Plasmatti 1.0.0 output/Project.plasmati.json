@@ -82760,7 +82760,7 @@
       "sample_type": "Liquid",
       "project": "",
       "requester": "",
-      "method": "Built-in limit table",
+      "method": "Own limit table",
       "rsd_limit": 3.0,
       "relative_preference_tolerance": 0.1,
       "high_standard_boundary_fraction": 0.5,
@@ -82793,7 +82793,7 @@
     ],
     "method_recognition": {
       "status": "MASTER",
-      "label": "Built-in limit table",
+      "label": "Own limit table",
       "source": "Own limit table",
       "evidence": [
         "Unmatched explicit method ID: elements Ca+Na+P+Si+Sr+Zn"
@@ -82906,8 +82906,8 @@
           "Sample": 86,
           "Ignore": 1
         },
-        "method": "Built-in limit table",
-        "method_token": "86883159a947600eb2dc9feb94d98e73f7e96070899c444d699316f78e9eae9d",
+        "method": "Own limit table",
+        "method_token": "06bc49272f3ac717b6c2dac734e9983edb6be2d7718c9e83f460d2fa94d17f36",
         "source_token": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
         "review_only": false,
         "blocks_token": "18d409136ffcb2db645d708dd8b258783db1d24aaf315646337c5872412717fe"
@@ -82938,8 +82938,8 @@
     "decision_log": [
       {
         "action": "master_table_applied",
-        "time": "2026-12-24T16:56:06.260097+00:00",
-        "method": "Built-in limit table",
+        "time": "2026-12-25T10:56:58.690131+00:00",
+        "method": "Own limit table",
         "source": "Own limit table",
         "status": "MASTER",
         "matched_channels": 24,
@@ -82952,7 +82952,7 @@
       },
       {
         "action": "preparation_confirmed",
-        "time": "2026-12-24T16:56:06.385631+00:00",
+        "time": "2026-12-25T10:56:58.863340+00:00",
         "source": "CLI",
         "reason": "",
         "sample_type": "Liquid",

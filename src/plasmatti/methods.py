@@ -105,7 +105,7 @@ def read_method_file(path):
     return parse_method_csv(path)
 
 
-OWN_TABLE_NAME = 'Own limit table'
+OWN_TABLE_NAME = core.OWN_TABLE_NAME
 
 
 def own_library_file():
@@ -449,7 +449,7 @@ def apply_master(project, master, outcome, method):
                                 'reporting limit. You can add a limit table for these lines in step 4.']
         project.decision_log.append({'action': 'no_limit_table', 'time': core.utc_now(), 'method': label})
         return
-    label = name or core.MASTER_NAME
+    label = name or (core.MASTER_NAME if table == core.MASTER_NAME else OWN_TABLE_NAME)
     for cfg in chans.values():               # the table's file name is not shown anywhere
         where = (cfg.limit_source or '').split(' | ', 1)
         cfg.limit_source = table + (' | ' + where[1] if len(where) > 1 and where[1] else '')

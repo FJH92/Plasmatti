@@ -734,7 +734,7 @@ def _method_summary(method, rec, lib_):
     """The method for the identification summary: its name (or that the file names give none) and where the
     preference order and the limits come from."""
     if rec.get('status') == 'MASTER':
-        name = 'not named in the file names' if not method or method in (core.MASTER_NAME, core.NO_LIMIT_TABLE) else method
+        name = 'not named in the file names' if not method or method in (core.MASTER_NAME, core.NO_LIMIT_TABLE, core.OWN_TABLE_NAME) else method
         return f'{name} (preference order and limits: {(rec.get("source") or core.MASTER_NAME).lower()})'
     name = methods.describe_method(method, lib_) if method else 'not identified'
     return f'{name} ({rec.get("status", "UNRESOLVED").replace("_", " ").lower()})'
