@@ -104,7 +104,7 @@ def spectrum_value(values, x):
 def window_net(values, window):
     """Net intensity of one spectrum in a window: the points from 'start' to 'end' above the straight background
     line through the spectrum at 'left' and 'right'. Positions are in points and may lie between two points
-    (CHNSetti-style dragging): each point counts for the part of its width (one point) inside the window, so a
+    (the user can drag them): each point counts for the part of its width (one point) inside the window, so a
     window on whole points is the plain sum of those points and moving an end by 0.1 point changes the area
     by a tenth of that point."""
     a, b, left, right = (float(window[k]) for k in ('start', 'end', 'left', 'right'))
@@ -121,9 +121,9 @@ def window_net(values, window):
 
 
 def found_window(grid):
-    """Start and end found from the spectra, as CHNSetti's advanced peak boundaries: on the mean spectrum of the
+    """Start and end found from the spectra: on the mean spectrum of the
     calibration standards, the peak nearest the nominal wavelength is followed down both sides until it reaches
-    the background (within 3 noise levels) or a valley before a neighbouring peak; the background points are the
+    the background (within 3 noise levels) or a valley before a neighboring peak; the background points are the
     next point beyond each end that lies on the background. Returns a window or None. A proposal only."""
     n = grid['points']
     stds = [x for x in grid.get('standards', []) if x['used'] and x['conc']]
@@ -133,8 +133,8 @@ def found_window(grid):
         return None
     v = [sum(s['values'][i] for s in reference) / len(reference) for i in range(n)]
     nominal = grid.get('nominal')
-    centre = round((nominal - grid['start']) / grid['step']) if nominal and grid['step'] else n // 2
-    near = [i for i in range(max(1, centre - 3), min(n - 1, centre + 4))] or list(range(1, n - 1))
+    center = round((nominal - grid['start']) / grid['step']) if nominal and grid['step'] else n // 2
+    near = [i for i in range(max(1, center - 3), min(n - 1, center + 4))] or list(range(1, n - 1))
     apex = max(near, key=lambda i: v[i])
     # background and noise from the lowest half of the points: a straight line and the scatter around it
     low = sorted(range(n), key=lambda i: v[i])[:max(3, n // 2)]
@@ -170,34 +170,29 @@ POOR_CALIBRATION_R = 0.995     # the Instrument calibration tab marks a line bel
 
 
 def calibration_check(curve, tolerance_pct=10.0):
-    """CHNSetti's check of a calibration line, for the instrument's curve of one wavelength: every used standard
-    read back from the instrument's line (concentration and recovery), its residual, and how much the line moves
-    when the standard is left out (largest change of the other standards' read-back concentrations, in % of the
-    highest standard). Flags: recovery
-    more than tolerance_pct from 100 %, a standard that moves the line by more than tolerance_pct, fewer than
-    three standards, a narrow range, no line at all, r below POOR_CALIBRATION_R. Information only.
-    'no_line': the instrument stored no line (its standards go downwards or nowhere); it then reports 0 for
-    every measurement of the wavelength, which Plasmatti never turns into a result (checked on an
-    instrument database: such a wavelength is either not chosen, or its results are BLOCKED because its standards read 0)."""
+    """A check of the instrument's calibration line at one wavelength. Every standard that was used is calculated from the
+    line (concentration and recovery). 'flags' are sentences about real problems: standards that the instrument did not
+    use, a correlation coefficient below POOR_CALIBRATION_R, and standards that are more than tolerance_pct wrong.
+    'few' is the number of standards above zero when it is less than three. Information only.
+    'no_line': the instrument stored no line, because the intensity does not increase with the concentration; it then
+    reports 0 for every measurement at this wavelength, which Plasmatti never turns into a result."""
     pts = [p for p in curve.get('points', []) if p['used'] and p['conc'] is not None and p['intensity'] is not None]
-    out = {'rows': [], 'flags': [], 'no_line': False}
+    out = {'rows': [], 'flags': [], 'no_line': False, 'few': None}
     a, b = curve.get('intercept'), curve.get('slope')
     r = curve.get('r')
     left = curve.get('left_out') or []
     if left:
-        out['flags'].append('left out by the instrument: ' + '; '.join(f'{x["name"]} ({x["message"]})' for x in left))
+        out['flags'].append('The instrument did not use ' + ' and '.join(f'{x["name"]} ({x["message"]})' for x in left) + '.')
     if curve.get('linear') and pts and not b:
         out['no_line'] = True
-        out['flags'].insert(0, ('the calibration goes downwards' if r is not None and r < 0 else 'the standards do not rise') +
-                            (f' (r = {r:.4f})' if r is not None else '') + ', so the instrument stored no line and reports '
-                            '0 mg/L for every measurement on this wavelength (or an instrument error)')
-        out['rows'] = [{'conc': p['conc'], 'intensity': p['intensity'], 'back': None, 'recovery': None, 'residual': None,
-                        'influence': None, 'flags': [], 'on_line': False} for p in pts]
+        out['flags'].insert(0, 'The intensity does not increase with the concentration'
+                            + (f' (r = {r:.4f})' if r is not None else '') + '.')
+        out['rows'] = [{'conc': p['conc'], 'intensity': p['intensity'], 'back': None, 'recovery': None, 'flags': [], 'on_line': False} for p in pts]
         return out
     if not pts or a is None or not b:
         return out
     if r is not None and r < POOR_CALIBRATION_R:
-        out['flags'].append(f'a poor calibration: r = {r:.4f}, below {POOR_CALIBRATION_R}')
+        out['flags'].append(f'The correlation coefficient (r) is below {POOR_CALIBRATION_R}.')
     def fit(sub):
         mx = sum(p['conc'] for p in sub) / len(sub)
         my = sum(p['intensity'] for p in sub) / len(sub)
@@ -214,31 +209,22 @@ def calibration_check(curve, tolerance_pct=10.0):
         return out
     fitted = min(choices, key=lambda x: abs(fit(x)[1] - b))
     out['blank_on_line'] = any(not p['conc'] for p in fitted)
-    full = fit(fitted)
     for p in pts:
         back = (p['intensity'] - a) / b
         row = {'conc': p['conc'], 'intensity': p['intensity'], 'back': back,
-               'recovery': 100 * back / p['conc'] if p['conc'] else None,
-               'residual': p['intensity'] - (a + b * p['conc']), 'influence': None, 'flags': []}
+               'recovery': 100 * back / p['conc'] if p['conc'] else None, 'flags': []}
         row['on_line'] = any(p is q for q in fitted)
-        rest = [q for q in fitted if q is not p]
-        loo = fit(rest) if row['on_line'] and len(rest) >= 2 else None
-        if loo and full and loo[1] and full[1] and nonzero:
-            top = max(q['conc'] for q in nonzero)
-            row['influence'] = max(abs((q['intensity'] - loo[0]) / loo[1] - (q['intensity'] - full[0]) / full[1])
-                                   for q in rest) / top * 100
         if row['recovery'] is not None and abs(row['recovery'] - 100) > tolerance_pct:
-            row['flags'].append(f'read back {row["recovery"]:.1f} % of its value')
-        if row['influence'] is not None and row['influence'] > tolerance_pct:
-            row['flags'].append(f'leaving it out moves the line by up to {row["influence"]:.1f} % of the range')
+            row['flags'].append(f'More than {tolerance_pct:g} % wrong')
         out['rows'].append(row)
     if len(nonzero) < 3:
-        out['flags'].append(f'only {len(nonzero)} standard(s) above zero')
+        out['few'] = len(nonzero)
     concs = [p['conc'] for p in pts]
     if max(concs) - min(concs) <= max(1e-15, max(concs) * 1e-6):
-        out['flags'].append('all standards at the same concentration')
-    if any(r['flags'] for r in out['rows']):
-        out['flags'].append('see the standards marked in the table')
+        out['flags'].append('All standards have the same concentration.')
+    wrong = [r for r in out['rows'] if r['flags']]
+    if wrong:
+        out['flags'].append(f'{len(wrong)} standard{" is" if len(wrong) == 1 else "s are"} more than {tolerance_pct:g} % wrong.')
     return out
 
 
@@ -282,9 +268,9 @@ def instrument_window(grid):
     order = sorted(spectra, key=lambda s: s['net'])
     fit = order[::max(1, len(order) // 40)] + order[-3:]
     nominal = grid.get('nominal')
-    centre = round((nominal - grid['start']) / grid['step']) if nominal and grid['step'] else n // 2
+    center = round((nominal - grid['start']) / grid['step']) if nominal and grid['step'] else n // 2
     best = None
-    for a in range(max(0, centre - 4), min(n - 3, centre + 2) + 1):
+    for a in range(max(0, center - 4), min(n - 3, center + 2) + 1):
         c = a + 1
         for il in range(0, min(a + 2, n - 1)):
             for ir in range(max(a + 1, il + 1), n - 1):
@@ -346,7 +332,7 @@ def closest_window(grid):
     n = grid['points']
     spectra = [s for s in grid['spectra'] if s['net'] is not None]
     # reference: the highest calibration standard of this wavelength (else every spectrum); the peak is the
-    # highest point within 3 points of the nominal wavelength (a neighbouring line is not taken)
+    # highest point within 3 points of the nominal wavelength (a neighboring line is not taken)
     stds = [x for x in grid.get('standards', []) if x['used'] and x['conc'] is not None]
     top = max(stds, key=lambda x: x['conc'])['mean'] if stds else None
     reference = [s for s in grid['spectra'] if s['mean'] == top] or grid['spectra']
@@ -356,8 +342,8 @@ def closest_window(grid):
         spectra = spectra[::math.ceil(len(spectra) / 150)]
     mean = [sum(s['values'][i] for s in reference) / len(reference) for i in range(n)]
     nominal = grid.get('nominal')
-    centre = round((nominal - grid['start']) / grid['step']) if nominal and grid['step'] else n // 2
-    near = [i for i in range(max(1, centre - 3), min(n - 1, centre + 4))] or list(range(1, n - 1))
+    center = round((nominal - grid['start']) / grid['step']) if nominal and grid['step'] else n // 2
+    near = [i for i in range(max(1, center - 3), min(n - 1, center + 4))] or list(range(1, n - 1))
     apex = max(near, key=lambda i: mean[i])
     best = None
     for a in range(max(1, apex - 3), apex + 1):
@@ -425,7 +411,7 @@ def demo_instrument_data(project):
     the Instrument calibration and Spectra tabs can be tried without the instrument database. For every
     wavelength: a calibration blank and the demo's standard levels with a straight line, and for every replicate
     a peak at the line on a sloping background whose net intensity gives exactly the demo's value. On
-    DEMO_INTERFERED_CHANNEL a neighbouring line (from the copper in the solutions) sits 0.048 nm from the line,
+    DEMO_INTERFERED_CHANNEL a neighboring line (from the copper in the solutions) sits 0.048 nm from the line,
     to show what moving the window does. Returns (curves like instrument_calibration(), grids like
     instrument_spectra())."""
     levels = sorted({a.standard_level for a in project.assignments.values()
@@ -436,10 +422,10 @@ def demo_instrument_data(project):
         by_channel[r.channel].append(r)
     copper = {r.sequence: (sum(r.replicates) / len(r.replicates) if r.replicates else 0.0)
               for r in project.readings if r.channel == 'Cu 324.752 axial'}
-    points, centre, neighbour, step = 19, 7, 15, 0.006
-    shape = [math.exp(-((i - centre) / 1.1) ** 2) for i in range(points)]
-    side = [math.exp(-((i - neighbour) / 1.1) ** 2) for i in range(points)]
-    window = {'start': centre - 1, 'end': centre + 1, 'left': centre - 4.4, 'right': centre + 3.6}
+    points, center, neighbor, step = 19, 7, 15, 0.006
+    shape = [math.exp(-((i - center) / 1.1) ** 2) for i in range(points)]
+    side = [math.exp(-((i - neighbor) / 1.1) ** 2) for i in range(points)]
+    window = {'start': center - 1, 'end': center + 1, 'left': center - 4.4, 'right': center + 3.6}
     unit = window_net(shape, window)
     curves, grids = [], {}
     for channel in sorted(by_channel):
@@ -471,7 +457,7 @@ def demo_instrument_data(project):
             extra = 0.25 * sens * cu / max(unit, 1e-12) if interfered else 0.0
             return [background + 0.8 * i + intensity / unit * shape[i] + extra * side[i] + noise.uniform(-0.005, 0.005)
                     for i in range(points)]
-        grid = {'start': nominal - centre * step, 'step': step, 'points': points, 'nominal': nominal, 'spectra': [],
+        grid = {'start': nominal - center * step, 'step': step, 'points': points, 'nominal': nominal, 'spectra': [],
                 'standards': [], 'demo': True}
         for k, (c, y) in enumerate(zip(cal_concs, stored)):
             mean = -(k + 1)
@@ -500,7 +486,7 @@ def demo_instrument_data(project):
 def refuse_spectral_calibration(grid, channel, lines):
     """Raises when the refitted calibration cannot stand in for the instrument's (V2): a standard the instrument used
     has no spectrum (the line would rest on fewer standards than the instrument's), a calibration of a measured
-    sample has no line, or a line does not rise with the concentration (an emission line gives more light with more
+    sample has no line, or a line does not rise with the concentration (a wavelength gives more light with more
     of the element; a flat or falling line means the window does not hold the peak)."""
     with_spectra = {s['mean'] for s in grid['spectra']}
     missing = sorted({s['conc'] for s in grid.get('standards', [])
@@ -659,7 +645,7 @@ def instrument_calibration(path, key):
     """The instrument's own calibration of one day, as stored in the instrument database: for every
     wavelength the standards (concentration and corrected intensity, and whether the instrument used them)
     and the stored straight line, intensity = K1 + K2 x concentration, with its correlation coefficient.
-    Shown to the analyst (Advanced tools) and used to choose the wavelengths (calibration_readback). A wavelength calibrated
+    Shown to the user (Plots) and used to choose the wavelengths (calibration_readback). A wavelength calibrated
     more than once that day has one entry per calibration, in time order. 'samples': the day's sample
     measurements on that calibration (measurement, name, concentration and corrected intensity). 'left_out':
     calibration solutions measured for that calibration that the instrument did not use because of an error

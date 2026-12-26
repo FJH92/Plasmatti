@@ -22,12 +22,10 @@ except ImportError:
 
 def real_run(folder):
     """The numbers of the liquid demo in a file that is not a demo file, as a real run of a user."""
-    measured, positions = identification.demo_paths()
-    path, amap = Path(folder) / 'my run.csv', Path(folder) / 'Autosampler file.csv'
-    path.write_bytes(Path(measured).read_bytes() + b'\r\n')
-    amap.write_bytes(Path(positions).read_bytes())
-    readings, notes = importers.load_files([str(path), str(amap)], autosampler_path=str(amap))
-    return core.make_project(readings, [str(path), str(amap)], warnings=notes)
+    path = Path(folder) / 'my run.csv'
+    path.write_bytes(Path(identification.demo_path()).read_bytes() + b'\n')
+    readings, notes = importers.load_files([str(path)])
+    return core.make_project(readings, [str(path)], warnings=notes)
 
 
 def prepared(project):
@@ -96,11 +94,9 @@ class ExampleLimits(unittest.TestCase):
         self.assertEqual(groups, {'ok', 'attention'})
 
     def test_the_demo_files_are_known_wherever_they_lie(self):
-        copies = []
-        for name in identification.demo_paths():
-            copies.append(str(Path(self.folder) / ('copy of ' + Path(name).name)))
-            Path(copies[-1]).write_bytes(Path(name).read_bytes())
-        readings, notes = importers.load_files(copies, autosampler_path=copies[1])
+        copies = [str(Path(self.folder) / 'copy of the demo.csv')]
+        Path(copies[0]).write_bytes(Path(identification.demo_path()).read_bytes())
+        readings, notes = importers.load_files(copies)
         project = core.make_project(readings, copies, warnings=notes)
         self.assertTrue(methods.of_demo(project))
         self.assertTrue(methods.has_limits(project))
@@ -155,22 +151,35 @@ class ExampleLimits(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         project = real_run(self.folder)
         table = limit_table(self.folder, project)
-        for answer, every in (('cancel', None), ('no', False), ('yes', True)):
+        # 'yes' is "Only for this session", 'no' is "Always"
+        for answer, always in (('cancel', None), ('yes', False), ('no', True)):
             panel = widgets.RulesPanel()
             panel.load(project)
-            self.assertFalse(panel.limits_box.isHidden())
+            self.assertIn('You have not added any limits', panel.limits_text.text())
             panel.option_buttons[('replicates', 'dixon')].setChecked(True)
             told = []
             panel.limits_added.connect(lambda: told.append(1))
             with mock.patch.object(QFileDialog, 'getOpenFileName', return_value=(table, '')), \
                     mock.patch.object(widgets.ui, 'ask3', return_value=answer):
                 panel.add_limits()
-            self.assertEqual(self.own.exists(), bool(every))
-            self.assertEqual(panel.limits_box.isHidden(), every is not None)
-            self.assertEqual(bool(told), every is not None)
+            added = always is not None
+            self.assertEqual(self.own.exists(), bool(always))
+            self.assertEqual(Path(table).name in panel.limits_text.text(), added)
+            self.assertEqual([b.isHidden() for b in (panel.empty_btn, panel.remove_btn)], [added, not added])
+            self.assertEqual(bool(told), added)
             self.assertEqual(panel.rules()['replicate_rule'], 'dixon')         # the chosen rules stay
-            self.assertEqual(methods.has_limits(panel.commit()), every is not None)
+            self.assertEqual(methods.has_limits(panel.commit()), added)
             self.assertFalse(methods.has_limits(project))                      # the run itself is not changed by the panel
+        # the table that is used always can be removed for one session, and then always
+        for answer, stays in (('cancel', True), ('yes', True), ('no', False)):
+            again = widgets.RulesPanel()
+            again.load(panel.commit())
+            with mock.patch.object(widgets.ui, 'ask3', return_value=answer):
+                again.remove_limits()
+            self.assertEqual(methods.has_limits(again.commit()), answer == 'cancel')
+            self.assertEqual(self.own.exists(), stays)
+        self.assertFalse(methods.has_limits(real_run(self.folder)))
+        self.assertTrue([x for x in self.own.parent.iterdir() if 'not used' in x.name])        # renamed, not deleted
         empty = Path(self.folder) / 'empty.csv'
         with mock.patch.object(QFileDialog, 'getSaveFileName', return_value=(str(empty), '')):
             panel.save_empty_table()

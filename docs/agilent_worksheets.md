@@ -15,7 +15,7 @@ Agilent does not publish the meaning of the parts. The rules below were found by
 | Range code of a replicate other than 100 | Over the range of the detector (`####` in ICP Expert). The number is not used |
 | Order of the replicates | The same as the numbered replicate columns of an export |
 | Replicate not included | Excluded in ICP Expert. It is not used |
-| Internal standard lines | Not results. They are named where one emission line is measured with two of them |
+| Internal standard lines | Not results. They are named where one wavelength is measured with two of them |
 
 ## Comparison with the exports
 
@@ -46,7 +46,7 @@ Where the differences are:
 
 A worksheet holds a list of its own parts, and in all 30 worksheets this list fits the parts exactly. Plasmatti refuses a
 worksheet when a part is missing, added or there twice, when the measurements are not numbered without a gap, when their
-times do not increase, or when they do not all have the same emission lines. This was tried on four of the worksheets
+times do not increase, or when they do not all have the same wavelengths. This was tried on four of the worksheets
 with measurements removed, repeated, exchanged and renamed, with files that were cut, and with single bytes changed. No
 trial gave another number than the intact file, with one exception. When the last measurement and its entry in the list
 are both removed, the file looks complete, and Plasmatti cannot see that something is missing. This does not happen

@@ -1,4 +1,4 @@
-"""Recognising the analytical method from file names and method tables."""
+"""Recognizing the analytical method from file names and method tables."""
 from __future__ import annotations
 
 from pathlib import Path

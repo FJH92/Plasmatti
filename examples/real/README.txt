@@ -44,8 +44,7 @@ method_library.json
     The library used for this run: its limit table (the same values as the example
     table in Plasmatti) and the composition of the multi-element standard of the run
     ("SS028228", the elements measured at 1 and 20 mg/L). Without it, Plasmatti asks for
-    that composition once (in the desktop wizard), and the results have no reporting
-    limits.
+    that composition once, and it cannot show which results are below the limit.
 
     The output was made by Plasmatti 1.0.0 from the database "17092026 results.mdb", in
     this folder:
@@ -58,16 +57,15 @@ method_library.json
 
     The CSV file (with the autosampler file for the sample names) and the PDF file hold
     the same readings, but not the calibration standards. With them, Plasmatti chooses
-    the emission lines with the standards measured before and after the samples, and
-    takes other lines for Ca (317.933 axial), Si (251.611 radial) and Sr (407.771 radial).
+    the wavelengths with the standards measured before and after the samples, and
+    uses other wavelengths for Ca (317.933 axial), Si (251.611 radial) and Sr (407.771 radial).
 
     ICP results - report.xlsx       the results, on one sheet
-    ICP results - review.xlsx       the results with colours, flags and notes
+    ICP results - review.xlsx       the results with colors and remarks
     Detailed calculations.xlsx      every value and every step of the calculation
     Detailed explanations.docx      every rule and calculation, in words, with the
                                     second calculation
-    Project.plasmati.json           the project file; open it in Plasmatti to see the
-                                    run again and recalculate it
+    Project.plasmatti.json          the project file; open it in Step 1 with "Open saved project"
 
     Plasmatti names a new output folder after the method and the date; the folder
     was renamed "Plasmatti 1.0.0 output" for this example.
@@ -76,9 +74,9 @@ Comparison of the two
 
 Comparison by hand and Plasmatti (258 results).csv
     Every Ca, Na and P result of the 86 samples, by hand and by Plasmatti, with the
-    differences in percent of the result by hand. Both use the emission lines of the
+    differences in percent of the result by hand. Both use the wavelengths of the
     spreadsheet (Ca 315.887 radial, Na 589.592 radial, P 213.617 axial). Plasmatti
-    chooses the same lines itself when it reads the database.
+    chooses the same wavelengths itself when it reads the database.
     "Same rule"     each result corrected with one standard, as in the spreadsheet
     "Default rule"  the calibration line through the blank and both standards
     The last columns give the part of the difference that comes from the rule and the

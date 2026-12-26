@@ -60,14 +60,15 @@ def build_parser():
                         'only checked')
     p.add_argument('--wavelength-choice', choices=sorted(core.CHANNEL_SCORES),
                    help='calibration: calibration standards read back on the calibration line (default; needs the instrument '
-                        'database); percent or mg_l: check standards measured before and after the samples')
+                        'database); percent or mg_l: standards measured with the samples')
     g = p.add_argument_group('sample preparation (required unless already established)')
     g.add_argument('--sample-type', choices=['Liquid', 'Solid', 'Solid calibrated'],
                    help='Confirm the sample type ("Solid calibrated": calibrated with solid standards, results already in the solid)')
     g.add_argument('--dry-basis', action='store_true', help='Report solids on a dry basis (needs moisture per sample)')
     g.add_argument('--sample-info', help='Preparation table (CSV/TSV/XLSX): Sequence or Sample, Report name, Include, '
                                        'Dilution, Mass (g), Volume (mL), Moisture (%%)')
-    g.add_argument('--decimal', choices=['dot', 'comma'], default='dot', help='Decimal separator used in --sample-info text')
+    g.add_argument('--decimal', choices=['auto', 'dot', 'comma'], default='auto',
+                   help='Decimal separator in the files of --dissolution and --sample-info (default: found from the numbers)')
     g.add_argument('--dissolution', help='Dissolution file (XLS/XLSX/CSV) with the weighed mass of each solid sample; '
                                          'the final volume may be a column or written once, for example "to 50 ml"')
     g.add_argument('--accept-dilution-suggestions', action='store_true', help='Use dilutions suggested by names such as "1:10"')
@@ -78,7 +79,6 @@ def build_parser():
     p.add_argument('--exclude-replicates', action='append', default=[], metavar='SEQ:CHANNEL:N[,N]:REASON',
                    help='Exclude replicates of a sample by hand (numbers from 1), with a reason; this replaces the outlier test '
                         'for that result. CHANNEL as in the project, for example "Ca 317.933 axial".')
-    p.add_argument('--compare', help='Edited AVG or report workbook (XLS/XLSX) to compare with')
     p.add_argument('--save-project', action='store_true', help='(Always done; kept for compatibility)')
     p.add_argument('--extra-files', action='store_true', help='Also write Results.csv and Audit.json')
     p.add_argument('--method-column-view', choices=['axial', 'radial', 'unknown'],
@@ -88,7 +88,7 @@ def build_parser():
     p.add_argument('--no-summary-check', action='store_true', help='Do not look for an AVG+STDEV workbook beside the replicates')
     p.add_argument('--acknowledge-source-discrepancy', action='store_true', help='Continue with discrepant optional sources for review only')
     p.add_argument('--confirm-blocks', action='store_true', help='Confirm the blocks of samples Plasmatti found (asked when there is more than one)')
-    p.add_argument('--retain-legacy-assignments', action='store_true', help='Explicitly retain roles from a pre-0.4 saved project')
+    p.add_argument('--confirm-design', action='store_true', help='Continue with one sample blank, with standards on one side of the samples, or without a standard for some elements')
     return parser
 
 
@@ -185,8 +185,6 @@ def cli_main(argv=None):
             st.correction_model = args.correction
         if args.wavelength_choice:
             st.channel_score = args.wavelength_choice
-        if args.retain_legacy_assignments:
-            identification.keep_legacy_assignments(project)
         report = identification.inspect_run(project)
         if args.method_column_view:
             for item in identification.view_columns(project):
@@ -199,6 +197,11 @@ def cli_main(argv=None):
         if args.confirm_blocks:
             identification.acknowledge_blocks(project, identification.blocks_token(project), 'CLI --confirm-blocks')
         report = identification.inspect_run(project)
+        if args.confirm_design:
+            for item in report['issues']:
+                if item['kind'] == 'design':
+                    identification.acknowledge_design(project, item['key'], item['token'], 'CLI --confirm-design')
+            report = identification.inspect_run(project)
         if not report['ready']:
             raise ValueError('Identification needs attention:\n' + '\n'.join('- ' + i['message'] for i in report['issues']))
         # ---- preparation (same rules as the GUI) ----
@@ -206,7 +209,7 @@ def cli_main(argv=None):
             pass
             if args.sample_type == 'Liquid':
                 raise ValueError('--dissolution gives the masses of solid samples; it cannot be used with --sample-type Liquid.')
-            info = dissolution_files.read_dissolution_file(args.dissolution)
+            info = dissolution_files.read_dissolution_file(args.dissolution, decimal=args.decimal)
             match = dissolution_files.match_dissolution(info, project)
             if not match['by_sequence'] or match['unmatched_samples'] or info['problems']:
                 raise ValueError('Dissolution file not used (nothing applied): ' + dissolution_files.describe(info, match))
@@ -276,14 +279,6 @@ def cli_main(argv=None):
             core.exclude_replicates(project, seq, channel, numbers, reason)
         result = identification.analyze_identified(project)
         pathsout = workbooks.export_analysis(project, result, args.output, extra_files=args.extra_files)
-        if args.compare:
-            try:
-                rows = history.compare_manual(project, result, args.compare)
-            except ValueError:
-                rows = history.compare_final_report(result, args.compare)
-            target = Path(pathsout['Folder']) / 'Historical comparison.csv'
-            history.save_comparison(rows, target)
-            pathsout['Historical comparison'] = str(target)
         print(json.dumps({'result_rows': len(result.results),
                           'statuses': dict(Counter(r.status for r in result.results)),
                           'categories': dict(Counter(r.category for r in result.results)),

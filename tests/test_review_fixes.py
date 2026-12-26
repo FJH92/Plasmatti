@@ -62,16 +62,16 @@ class ThreeDilutions(unittest.TestCase):                    # V6
         self.assertTrue(any(n.startswith('The dilutions differ by more than 10 %') and '(17 %)' in n for n in b.notes))
 
 
-class DixonWithoutLimit(unittest.TestCase):                 # V10
+class OutlierTestWithoutLimit(unittest.TestCase):           # every result is tested when there is no limit
     def test_grubbs_is_the_default(self):
         self.assertEqual(P.load_demo(prepared=True).settings.replicate_rule, 'grubbs')
 
-    def test_no_removal_without_a_limit(self):
+    def test_removal_without_a_limit(self):
         for rule, name in (('grubbs', "Grubbs' test"), ('dixon', "Dixon's Q test")):
             with self.subTest(rule=rule):
-                self._no_removal_without_a_limit(rule, name)
+                self._removal_without_a_limit(rule, name)
 
-    def _no_removal_without_a_limit(self, rule, name):
+    def _removal_without_a_limit(self, rule, name):
         project = P.load_demo(prepared=True)
         project.settings.replicate_rule = rule
         analysis = P.analyze(project)
@@ -84,8 +84,8 @@ class DixonWithoutLimit(unittest.TestCase):                 # V10
         project.channels[r.channel].dl_mg_l = None
         project.channels[r.channel].dl_mg_kg = None
         without = next(x for x in P.analyze(project).results if x.sequence == r.sequence and x.element == r.element)
-        self.assertEqual(without.rejected_indices, [])
-        self.assertIn(f"No limit for this wavelength: {name} not applied; all replicates kept.", without.notes)
+        self.assertEqual(without.rejected_indices, with_limit.rejected_indices)
+        self.assertTrue(any(name in n and 'removed replicate' in n for n in without.notes))
 
 
 class RefittedCalibration(unittest.TestCase):                # V2
@@ -140,7 +140,7 @@ class DissolutionCellNotANumber(unittest.TestCase):         # F6
             path.write_text('Sample;Weight (g);Dilution\nSoil 1;0,2512;1\nSoil 2;0,2498;10x\n', encoding='utf-8')
             info = P.read_dissolution_file(path)
         self.assertEqual([e['name'] for e in info['entries']], ['Soil 1'])
-        self.assertTrue(any(p.startswith('Row 3 ("Soil 2"): cell C3 (dilution "10x") is not a number') for p in info['problems']),
+        self.assertTrue(any(p.startswith('"Soil 2" was not filled in, because cell C3 (dilution "10x") is not clear') for p in info['problems']),
                         info['problems'])
         project = P.make_project([P.Reading(i, i, n, 'Ca 317.933 axial', replicates=[1.0, 1.0, 1.0])
                                   for i, n in enumerate(['Blank 1', 'Soil 1', 'Soil 2', 'Blank 2'], 1)], [])
@@ -153,8 +153,8 @@ class QuestionNamesTheStandardAsWritten(unittest.TestCase):
     def test_capital_letters_are_kept(self):
         import copy
         from plasmatti import core, identification, importers
-        paths = identification.demo_paths()
-        readings, notes = importers.load_files(paths, autosampler_path=paths[1])
+        paths = [identification.demo_path()]
+        readings, notes = importers.load_files(paths)
         new = []
         for r in readings:
             r = copy.copy(r)

@@ -10,7 +10,7 @@ from pathlib import Path
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 HERE = Path(__file__).resolve().parents[1]
-from plasmatti_target import load
+from plasmatti_target import load, FILES
 
 P, COMMAND, COMMAND_ENV = load()
 
@@ -44,6 +44,15 @@ def bracketed_run(folder, factor_c=1.0, mixed=False):
     return str(path)
 
 
+def accept_design(project):
+    """The user answers "Yes, this is correct" to the questions about the design of the run; returns the report."""
+    report = P.inspect_run(project)
+    for item in report['issues']:
+        if item['kind'] == 'design':
+            P.acknowledge_design(project, item['key'], item['token'])
+    return P.inspect_run(project)
+
+
 def calculated(path):
     details = {}
     readings, notes = P.load_files([path], details=details)
@@ -51,7 +60,7 @@ def calculated(path):
     P.identify(project)
     if len(P.sample_blocks(project.assignments)) > 1:
         P.acknowledge_blocks(project, P.blocks_token(project))     # answered Yes: the samples were measured in blocks
-    report = P.inspect_run(project)
+    report = accept_design(project)
     project.settings.sample_type = 'Liquid'
     project.settings.sample_type_source = 'test'
     for a in project.assignments.values():
@@ -183,16 +192,17 @@ class DriftSolution(unittest.TestCase):
         self.assertIn('no clear reading', ' '.join(soil.notes))
 
 
-class DemosOfOtherInstruments(unittest.TestCase):
+class InventedFilesOfOtherInstruments(unittest.TestCase):
+    """One invented run in five layouts (tests/files/other_instruments)."""
     TRUE = {('Mineral water', 'Ca'): 78.0, ('Process water', 'Na'): 96.0, ('Tap water', 'Zn'): 0.042,
             ('Lake water', 'Mg'): 2.05}
 
-    def test_each_demo_calculates_the_invented_values(self):
-        for name in P.VENDOR_DEMOS:
-            with self.subTest(name):
-                path = P.vendor_demo_path(name)
-                self.assertTrue(P.is_vendor_demo([path]))
-                project, report = calculated(path)
+    def test_each_file_gives_the_invented_values(self):
+        paths = [p for p in sorted((FILES / 'other_instruments').iterdir()) if 'invented' in p.name]
+        self.assertEqual(len(paths), 5)
+        for path in paths:
+            with self.subTest(path.name):
+                project, report = calculated(str(path))
                 self.assertTrue(report['ready'], [i['message'] for i in report['issues']])
                 analysis = P.analyze_identified(project)
                 self.assertEqual({x.category for x in analysis.results}, {'ok'})
@@ -248,6 +258,7 @@ class BracketedRunWithoutExportProfile(unittest.TestCase):
         P.identify(project)
         if len(P.sample_blocks(project.assignments)) > 1:
             P.acknowledge_blocks(project, P.blocks_token(project))
+        accept_design(project)
         project.settings.sample_type, project.settings.sample_type_source = 'Liquid', 'test'
         for a in project.assignments.values():
             if a.role == 'Sample':
@@ -264,13 +275,83 @@ class BracketedRunWithoutExportProfile(unittest.TestCase):
         for name in ('River 0A', 'River 0B', 'River 1A', 'River 1B'):
             self.assertAlmostEqual(r[name].corrected_mean_mg_l, 5.0, delta=0.01, msg=name)
 
-    def test_a_group_without_its_standard_blank_is_a_question(self):
+    def test_one_blank_serves_the_later_standards_too(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = self.run_file(tmp, blank_between=False)
-            report = P.inspect_run(project)
-        self.assertFalse(report['ready'])
-        self.assertTrue(any('need one standard blank' in i['message'] and '(measurements' in i['message']
-                            for i in report['issues']), [i['message'] for i in report['issues']])
+            self.assertTrue(P.inspect_run(project)['ready'])
+
+
+class SameRulesForEveryInstrument(unittest.TestCase):
+    """The rules about blanks and standards do not depend on the instrument (26 Dec 2026)."""
+
+    PLAN = [('Blank', None), ('Std 1', 1.0), ('Std 10', 10.0), ('River A', 5.0), ('River B', 2.0),
+            ('Std 1', 1.0), ('Std 10', 10.0), ('Blank', None)]
+
+    def project(self, plan, profile=True):
+        rows = [row('Std 1', 'STD', 0, 1.0), row('Std 10', 'STD', 0, 10.0)]
+        rows += [row(name, 'Sample', n + 1, (value or 0) + BLANK) for n, (name, value) in enumerate(plan)]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'run.csv'
+            path.write_text(HEADER + ''.join(rows), encoding='utf-8')
+            details = {}
+            readings, notes = P.load_files([str(path)], details=details)
+        project = P.make_project(readings, [str(path)], warnings=notes, source_comparison=details)
+        project.source_comparison = dict(project.source_comparison)
+        if not profile:
+            project.source_comparison.pop('export_profile', None)
+        P.identify(project)
+        project.settings.sample_type, project.settings.sample_type_source = 'Liquid', 'test'
+        for a in project.assignments.values():
+            if a.role == 'Sample':
+                a.preparation_source = 'test'
+        return project
+
+    def keys(self, project):
+        return [(i['kind'], i.get('key')) for i in P.inspect_run(project)['issues'] if i['kind'] in ('design', 'structure')]
+
+    def test_the_same_questions_with_and_without_an_export_profile(self):
+        plans = {'complete': self.PLAN, 'one blank': self.PLAN[:-1], 'standards before': self.PLAN[:5] + self.PLAN[7:],
+                 'high standard once': self.PLAN[:6] + self.PLAN[7:], 'no standards': [x for x in self.PLAN if not x[0].startswith('Std')]}
+        shared = [('design', 'shared_blank')]          # in these runs one blank serves the samples and the standards
+        expected = {'complete': shared, 'one blank': [('design', 'one_blank')],
+                    'standards before': shared + [('design', 'standards_one_side')],
+                    'high standard once': shared + [('design', 'level_one_side')], 'no standards': [('structure', None)]}
+        for name, plan in plans.items():
+            for profile in (True, False):
+                with self.subTest(plan=name, profile=profile):
+                    self.assertEqual(self.keys(self.project(plan, profile)), expected[name])
+
+    def test_standards_without_their_own_blank_are_a_question(self):
+        plan = [('Std blank', None)] + self.PLAN[1:3] + [('Blank', None)] + self.PLAN[3:5] + [('Blank', None)] + self.PLAN[5:7]
+        for profile in (True, False):
+            project = self.project(plan, profile)
+            for q, a in list(project.assignments.items()):
+                if a.sample_id in ('Std blank', 'Blank'):
+                    b = copy.deepcopy(a)
+                    b.role = 'Standard blank' if a.sample_id == 'Std blank' else 'Sample blank'
+                    P.remember_override(project, b, 'test')
+            with self.subTest(profile=profile):
+                self.assertEqual(self.keys(project), [('design', 'shared_blank')])
+                self.assertTrue(accept_design(project)['ready'])
+                self.assertAlmostEqual({x.sample_id: x for x in P.analyze_identified(project).results}['River A'].corrected_mean_mg_l, 5.0, delta=1e-3)
+
+    def test_an_answer_is_valid_only_for_these_types(self):
+        project = self.project(self.PLAN[:-1])
+        self.assertTrue(accept_design(project)['ready'])
+        a = next(x for x in project.assignments.values() if x.sample_id == 'River B')
+        changed = copy.deepcopy(a)
+        changed.role = 'Ignore'
+        P.remember_override(project, changed, 'test')
+        self.assertIn(('design', 'one_blank'), self.keys(project))
+
+    def test_standards_on_one_side_give_the_expected_result(self):
+        for profile in (True, False):
+            with self.subTest(profile=profile):
+                project = self.project(self.PLAN[:5] + self.PLAN[7:], profile)
+                accept_design(project)
+                r = {x.sample_id: x for x in P.analyze_identified(project).results}
+                self.assertAlmostEqual(r['River A'].corrected_mean_mg_l, 5.0, delta=1e-3)
+                self.assertTrue(any(n.startswith('Standards were measured on one side') for n in r['River A'].notes))
 
 
 if __name__ == '__main__':

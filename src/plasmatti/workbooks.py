@@ -15,6 +15,7 @@ import re
 import zipfile
 
 from . import core
+from . import wording
 from . import methods
 from . import spectra
 from . import importers
@@ -28,25 +29,18 @@ from . import history
 # Output layout (a NEW folder every time; nothing is overwritten)::
 #
 #     <chosen folder>/<run name> - Plasmatti <date>[ (n)]/
-#         ICP results - review.xlsx     the results for checking in the lab (coloured as on the Results page, with remarks)
-#         ICP results - report.xlsx     the results for the researcher (no colours, remarks or marks; numbers stored rounded)
+#         ICP results - review.xlsx     the results for checking in the lab (colored as on the Results page, with remarks)
+#         ICP results - report.xlsx     the results for the researcher (no colors, remarks or marks; numbers stored rounded)
 #         Detailed explanations.docx    Word report: the formulas, then per element the wavelength choice,
 #                                       standards, one worked example and every sample
 #         Detailed calculations.xlsx    the same numbers as tables (every replicate, blank, standard, decision)
-#         Project.plasmati.json         the saved project (reopen it with "Open saved project")
+#         Project.plasmatti.json         the saved project (reopen it with "Open saved project")
 #
 # Results.csv and Audit.json are written only on request (extra_files=True).
 #
 # Numeric results stay numeric Excel cells with display formats; below-limit
 # results are text such as ``<0.007`` with SD ``n/a``. User-controlled text is
 # always written as a literal string (no formula execution).
-
-LIMIT_MEANING = {'LOQ': 'Limit of quantification', 'LOD': 'Limit of detection', 'DL': 'Detection limit'}
-
-
-def _first_lower(text):
-    return text[:1].lower() + text[1:]
-
 
 def _safe_name(text, fallback='Plasmatti run'):
     text = re.sub(r'[^\w.\- ()+]+', '_', str(text or ''), flags=re.U).strip(' ._')
@@ -126,12 +120,12 @@ def _quant(r, solution=False):
     """(value cell, sd cell, numeric?) for one result in the researcher workbook."""
     if solution:
         if 'BLOCKED' in r.flags or r.solution_value is None:
-            return 'BLOCKED', core.NO_SD, False
+            return core.NOT_CALCULATED, core.NO_SD, False
         if r.solution_reported.startswith('<'):
             return r.solution_reported, core.NO_SD, False
         return r.solution_value, (r.solution_sd if r.solution_sd is not None else core.NO_SD), True
     if 'BLOCKED' in r.flags or r.report_value is None:
-        return 'BLOCKED', core.NO_SD, False
+        return core.NOT_CALCULATED, core.NO_SD, False
     if any(f.startswith('BELOW_') for f in r.flags):
         return r.reported, core.NO_SD, False
     return r.report_value, (r.report_sd if r.report_sd is not None else core.NO_SD), True
@@ -144,27 +138,6 @@ def element_order(project, analysis):
     return order + sorted(present - set(order))
 
 
-def remarks_for(results):
-    """One line of remarks for the results of a sample that need attention or are blocked."""
-    out = []
-    for r in results:
-        if r.category in ('attention', 'blocked'):
-            words = {**{'MISSING_' + k: 'no reporting limit' for k in ('LOQ', 'LOD', 'DL')},
-                     'NEGATIVE': 'zero or negative result', 'MISSING_SD': 'no SD available',
-                     'ONE_STANDARD': 'only the low standard usable, extrapolated',
-                     'HIGH_CORRECTED_RSD': ('imprecise' if r.correction_model == 'instrument' else
-                                            'imprecise after blank subtraction') + f' (RSD above {core.CORRECTED_RSD_LIMIT:g} %)',
-                     'OTHER_WAVELENGTH': f'calculated on {r.channel} (no value on the chosen wavelength)',
-                     'OTHER_BLANK': 'standards corrected with the standard blank from the other side of the samples',
-                     'DILUTIONS_DIFFER': 'the dilutions differ by more than 10 % (possible matrix effect)'}
-            flags = [words.get(f, f) for f in r.flags if not f.startswith('BELOW_')]
-            text = f'{r.element}: ' + ', '.join(flags)
-            if 'BLOCKED' in r.flags and r.notes:
-                text += f' ({r.notes[-1][:120]})'
-            out.append(text)
-    return '; '.join(out)
-
-
 def _style_header(cell, fill='20334B'):
     from openpyxl.styles import Font, PatternFill, Alignment
     cell.fill = PatternFill('solid', fgColor=fill)
@@ -173,21 +146,21 @@ def _style_header(cell, fill='20334B'):
 
 
 def _paint_result(cell, r):
-    """The same colours as on the Results page (background and text)."""
+    """The same colors as on the Results page (background and text)."""
     from openpyxl.styles import Font, PatternFill
-    bg, fg = core.CATEGORY_COLOURS[core.screen_category(r)]
+    bg, fg = core.CATEGORY_COLORS[core.screen_category(r)]
     cell.fill = PatternFill('solid', fgColor=bg.lstrip('#'))
     cell.font = Font(color=fg.lstrip('#'), bold=core.screen_category(r) in ('attention', 'blocked'))
 
 
-def _colour_key(ws, row, col):
-    """One row: 'Colour key:' and the four groups in their own colours (as the filter buttons on screen)."""
+def _color_key(ws, row, col, has_limits=True):
+    """One row: "Colors:" and the four groups in their own colors (as the filter buttons on the screen)."""
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-    ws.cell(row, col, 'Colour key:').font = Font(name='Arial', size=10, bold=True)
+    ws.cell(row, col, 'Colors:').font = Font(name='Arial', size=10, bold=True)
     c = col + 1
     edge = Side(style='thin', color='CBD5E1')
-    for key in ('ok', 'below_limit', 'attention', 'blocked'):
-        bg, fg = core.CATEGORY_COLOURS[key]
+    for key in ('ok', 'below_limit', 'attention', 'blocked') if has_limits else ('ok', 'attention', 'blocked'):
+        bg, fg = core.CATEGORY_COLORS[key]
         span = 3 if key == 'attention' else 2
         ws.merge_cells(start_row=row, start_column=c, end_row=row, end_column=c + span - 1)
         for k in range(span):
@@ -195,7 +168,7 @@ def _colour_key(ws, row, col):
             part.fill = PatternFill('solid', fgColor=bg.lstrip('#'))
             part.border = Border(top=edge, bottom=edge, left=edge if k == 0 else None,
                                  right=edge if k == span - 1 else None)
-        cell = ws.cell(row, c, core.SCREEN_LABELS[key])
+        cell = ws.cell(row, c, wording.group_label(key, has_limits))
         cell.font = Font(name='Arial', size=10, color=fg.lstrip('#'), bold=key in ('attention', 'blocked'))
         cell.alignment = Alignment(horizontal='center')
         c += span + 1
@@ -239,24 +212,6 @@ def report_rows(analysis):
     return sorted(by_sample, key=lambda k: k[0]), by_sample
 
 
-def dilution_lines(analysis):
-    """The lines under the table that explain the star, and which recommended results could not be checked."""
-    starred = [r for r in analysis.results if 'RECOMMENDED' in (r.marks or [])]
-    if not starred:
-        return []
-    lines = ['\u2605 after a value: the dilution Plasmatti recommends for this element of the sample. All dilutions are shown. '
-             f'The star is on the least diluted result that agrees within {100 * core.DILUTION_AGREEMENT:.0f} % with the next dilution, '
-             'or on the least diluted result when that one is below the limit.']
-    open_ = defaultdict(list)
-    for r in starred:
-        if core.NOT_CHECKED_START in r.dilution_note:
-            open_[r.dilution_group].append(r.element)
-    if open_:
-        lines.append('Recommended, but not checked with another dilution: '
-                     + '; '.join(f'{name} ({", ".join(sorted(els))})' for name, els in open_.items()) + '.')
-    return lines
-
-
 def common_solid_limits(project, analysis):
     """For the researcher's report of solid samples with a limit per sample: per element, the average of the
     per-sample limits rounded up (round_limit_up), or None when the
@@ -293,59 +248,15 @@ def _mark_format(fmt, symbols):
     return fmt + (f'"{symbols}"' if symbols else '')
 
 
-def _mark_words(r):
-    """The information marks of one result in words."""
-    words = []
-    if 'RECOMMENDED' in (getattr(r, 'marks', None) or []):
-        words.append('recommended dilution (\u2605)')
-    if '\u2191' in core.mark_symbols(r):
-        words.append('above the highest standard (\u2191)')
-    if 'STANDARD_OFF' in (getattr(r, 'marks', None) or []):
-        words.append(core.standard_off_words(r.correction_model) + ' (\u2020)')
-    if 'BLANK_OFF' in (getattr(r, 'marks', None) or []):
-        words.append(core.BLANK_OFF_WORDS + ' (\u2021)')
-    if 'LIMIT_WINDOW' in (getattr(r, 'marks', None) or []):
-        words.append('limit determined with the instrument\'s window; confirm it for the new window')
-    return words
+def _remarks(results):
+    """The remarks for one sample: "Na: Above the highest standard. Dilute and measure again." """
+    return ' '.join(f'{r.element}: {wording.remark(r)}' for r in results if wording.remark(r))
 
 
-def _below_own_limit_remarks(results, common):
-    """Results at or above the element's average limit but below their own sample's limit: the report shows them as
-    "<" their own limit (F1), which is higher than the average shown in the limit row."""
-    out = []
-    for r in results:
-        lim = common.get(r.element)
-        if (lim is not None and any(f.startswith('BELOW_') for f in r.flags) and r.report_value is not None
-                and r.report_value >= lim):
-            out.append(f'{r.element}: below this sample\'s own limit ({r.dl:.4g} {r.units}), which is higher than the '
-                       f'average limit ({_limit_number_text(lim)}); shown as "<" its own limit')
-    return '; '.join(out)
-
-
-def _remarks(results, common=None):
-    """Remarks for one sample: quality flags, the information marks, and elements for which only the low
-    standard was usable."""
-    results = list(results)
-    out = remarks_for(results)
-    if common:
-        extra = _below_own_limit_remarks(results, common)
-        out = '; '.join(x for x in (out, extra) if x)
-    marks = ', '.join(f'{r.element}{core.mark_symbols(r)}' for r in results if core.mark_symbols(r))
-    low = ', '.join(f'{r.element}: only the low standard usable' for r in results
-                    if any(n.startswith('Only the ') and 'standard was usable' in n for n in r.notes)
-                    and 'ONE_STANDARD' not in r.flags)
-    unchecked = ', '.join(r.element for r in results if 'RECOMMENDED' in (r.marks or [])
-                          and core.NOT_CHECKED_START in r.dilution_note)
-    dil = f'recommended, but not checked with another dilution: {unchecked}' if unchecked else ''
-    window = ', '.join(r.element for r in results if 'LIMIT_WINDOW' in (r.marks or []))
-    window = f'{window}: limit determined with the instrument\'s window; confirm it for the new window' if window else ''
-    return '; '.join(x for x in [out, marks, low, dil, window] if x)
-
-
-def write_researcher_workbook(project, analysis, path, prep_status=None, ident_summary='', colour=True):
+def write_researcher_workbook(project, analysis, path, prep_status=None, ident_summary='', color=True):
     """The results for the researcher in a report layout (Arial 10; per element a box with
     the element, the unit and avg. | stdev.; thin borders round every value; the limit row and its meaning
-    under the table). colour=False writes the same workbook in black and white."""
+    under the table). color=False writes the same workbook in black and white."""
     from openpyxl import Workbook
     from openpyxl.styles import Font, Alignment, Border, Side
     from openpyxl.utils import get_column_letter
@@ -356,8 +267,8 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
     uf_report = core.unit_choices(project.settings.sample_type)[core.report_unit(project.settings)]
     elements = element_order(project, analysis)
     order, by_sample = report_rows(analysis)
-    kinds = {r.limit_kind or 'DL' for r in analysis.results}
-    kind = kinds.pop() if len(kinds) == 1 else 'Reporting limit'
+    kinds = {wording.limit_kind(r.limit_kind or 'LOQ') for r in analysis.results if r.dl is not None}
+    kind = kinds.pop() if len(kinds) == 1 else 'Limit'
     thin, medium = Side(style='thin'), Side(style='medium')
     font = Font(name='Arial', size=10)
     bold = Font(name='Arial', size=10, bold=True)
@@ -366,10 +277,9 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
     if solid:
         col += 1
         weight_col = col
-    blocks = [('solution', 'mg/L')] if solid and colour else []   # the researcher's report: mg/kg only
+    blocks = [('solution', 'mg/L')] if solid and color else []   # the researcher's report: mg/kg only
     blocks.append(('main', core.report_unit(project.settings)))
-    common = common_solid_limits(project, analysis) if not colour else {}
-    review_common = common_solid_limits(project, analysis) if colour else {}
+    common = common_solid_limits(project, analysis) if not color else {}
     positions = []   # (block, element, column)
     for bi, (block, unit) in enumerate(blocks):
         if bi:
@@ -381,8 +291,8 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
             ws.cell(2, col, f'({unit})')
             ws.merge_cells(start_row=1, start_column=col, end_row=1, end_column=col + 1)
             ws.merge_cells(start_row=2, start_column=col, end_row=2, end_column=col + 1)
-            ws.cell(3, col, 'avg.')
-            ws.cell(3, col + 1, 'stdev.')
+            ws.cell(3, col, 'Result')
+            ws.cell(3, col + 1, 'SD')
             col += 1
     last_col = col
     remarks_col = col + 2
@@ -396,22 +306,22 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
     ws.cell(2, 2).border = Border(left=thin, right=thin)
     ws.cell(3, 2).border = Border(left=thin, right=thin, bottom=thin)
     if weight_col:
-        # the Weight column has a thick line on both sides, from the top to the limit row
-        ws.cell(2, weight_col, 'Weight')
+        # the column with the mass has a thick line on both sides, from the top to the limit row
+        ws.cell(2, weight_col, 'Mass')
         ws.cell(3, weight_col, '(g)')
         ws.cell(1, weight_col).border = Border(left=medium, right=medium, top=thin)
         ws.cell(2, weight_col).border = Border(left=medium, right=medium)
         ws.cell(3, weight_col).border = Border(left=medium, right=medium, bottom=thin)
     for _, _, c in positions:
-        # element and unit: one thin box over avg. and stdev.; avg. and stdev. in thin boxes below
+        # element and unit: one thin box over Result and SD; Result and SD in thin boxes below
         ws.cell(1, c).border = Border(left=thin, top=thin)
         ws.cell(1, c + 1).border = Border(right=thin, top=thin)
         ws.cell(2, c).border = Border(left=thin)
         ws.cell(2, c + 1).border = Border(right=thin)
         for k in (0, 1):
             ws.cell(3, c + k).border = Border(left=thin, right=thin, top=thin, bottom=thin)
-    if colour:
-        ws.cell(3, remarks_col, 'Remarks (Plasmatti quality flags and marks)').font = bold
+    if color:
+        ws.cell(3, remarks_col, 'Remarks').font = bold
     box = Border(left=thin, right=thin, top=thin, bottom=thin)
     weight_box = Border(left=medium, right=medium, top=thin, bottom=thin)
     widths = defaultdict(int)
@@ -460,7 +370,7 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
             if not numeric and symbols and isinstance(shown, str) and shown.startswith('<'):
                 shown += symbols
             d = core.display_decimals(value, 1.0 if block == 'solution' else uf_report) if numeric else None
-            if numeric and not colour:
+            if numeric and not color:
                 # black and white: the stored number is the rounded one (normal rounding, the shown decimals)
                 shown = _round_half_up(value, d)
                 if isinstance(sd, (int, float)):
@@ -478,24 +388,23 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
             for cell in (vc, sc):
                 cell.border = box
                 cell.alignment = Alignment(horizontal='right')
-                if colour:
+                if color:
                     _paint_result(cell, r)
                     cell.font = Font(name='Arial', size=10, color=cell.font.color, bold=cell.font.bold)
                 else:
                     cell.font = font
-        if colour:
-            rem = ws.cell(row, remarks_col, _remarks(results.values(), review_common))
+        if color:
+            rem = ws.cell(row, remarks_col, _remarks(results.values()))
             rem.font = font
         row += 1
     # Limit row
-    lim = ws.cell(row, 2, f'{kind} :')
+    lim = ws.cell(row, 2, kind)
     lim.font, lim.border = bold, box
     lim.alignment = Alignment(horizontal='right')
     if weight_col:
-        wc = ws.cell(row, weight_col, core.NO_SD)
+        wc = ws.cell(row, weight_col)
         wc.font, wc.border = bold, Border(left=medium, right=medium, top=thin, bottom=thin)
         wc.alignment = Alignment(horizontal='center')
-    varied = False
     own_limits = []          # (element, column): no single limit, so each sample's limit is listed below
     for block, el, c in positions:
         rs = [by_sample[k][el] for k in order if el in by_sample[k]]
@@ -507,10 +416,8 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
             base = project.channels[ch].dl_mg_kg if ch in project.channels else None
         elif solid and common.get(el) is not None:
             base = common[el]
-            varied = True
         elif solid:
             base = None
-            varied = True
         else:
             ch = analysis.selected_channels.get(el) or (rs[0].channel if rs else '')
             # calibrated with solid standards: the limit in the solid (mg/kg), as each result uses
@@ -519,10 +426,11 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
                     if ch in project.channels else None)
         if base is not None and block != 'solution' and not (solid and common.get(el) is not None):
             base = float(f'{base * uf_report:.12g}')   # the limit in the unit of this block (0.01 mg/L = 10 µg/L)
-        each = base is None and solid and block == 'main' and project.settings.limit_policy == 'sample_specific'
+        each = (base is None and solid and block == 'main' and project.settings.limit_policy == 'sample_specific'
+                and any(r.dl is not None for r in rs))
         if each:
             own_limits.append((el, c))
-        cell = ws.cell(row, c, base if base is not None else ('see below' if each else 'missing'))
+        cell = ws.cell(row, c, base if base is not None else ('see below' if each else 'No limit'))
         if base is not None:
             cell.number_format = 'General'
         cell.font = bold
@@ -530,14 +438,12 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
         cell.border = Border(left=thin, top=thin, bottom=thin)
         ws.cell(row, c + 1).border = Border(right=thin, top=thin, bottom=thin)
         ws.merge_cells(start_row=row, start_column=c, end_row=row, end_column=c + 1)
-        if any(abs(a.dilution - 1) > 1e-12 for a in project.assignments.values() if a.role == 'Sample' and a.report):
-            varied = True
     row += 1
     if own_limits:
         # The limit of each sample, for the elements without one limit for all samples (for example when
         # the results of one element come from different dilutions: 0.298 and 29.84 mg/kg).
         row += 1
-        head = ws.cell(row, 2, 'LOQ of each sample :')
+        head = ws.cell(row, 2, f'{kind} of each sample')
         head.font, head.border = bold, box
         head.alignment = Alignment(horizontal='right')
         for el, c in own_limits:
@@ -564,72 +470,18 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
                 ws.cell(row, c + 1).border = Border(right=thin, top=thin, bottom=thin)
                 ws.merge_cells(start_row=row, start_column=c, end_row=row, end_column=c + 1)
             row += 1
-    lines = ['; '.join(f'{k} : {LIMIT_MEANING.get(k, k)}' for k in sorted({r.limit_kind or 'DL' for r in analysis.results}))]
-    first = []                # written in bold before the other lines (V8, V13)
-    if project.demo:
-        first.append('DEMO: invented data, not real measurements.')
-    if ((project.automatic_run or {}).get('last_check') or {}).get('review_only'):
-        first.append('FOR REVIEW ONLY: the CSV and PDF exports of this run did not agree; resolve this before reporting.')
-    off_words = core.standard_off_words(project.settings.correction_model)
-    if not colour:
-        shown_marks = {m for r in analysis.results for m in core.mark_symbols(r).strip()}
-        other_marks = '  '.join(text for sym, text in (
-            ('\u2191', '\u2191 after a value: above the highest standard (extrapolated).'),
-            ('\u2020', f'\u2020 after a value: {off_words}.'),
-            ('\u2021', f'\u2021 after a value: {core.BLANK_OFF_WORDS}.')) if sym in shown_marks)
-        if other_marks:
-            lines.append(other_marks)
-        if any(isinstance(r.report_sd, float) for r in analysis.results):
-            lines.append('SD is the spread of the replicate readings of one solution. It is not the total uncertainty of the result.')
-        # black and white: only the limit meaning and, for solids, how the mg/kg limit of each sample is calculated
-        if solid and project.settings.limit_policy == 'sample_specific':
-            if any(v is not None for v in common.values()):
-                lines.append('The mg/kg limit of each sample = LOQ (mg/L) × final volume (mL) ÷ mass (g) × dilution. '
-                             'The limit shown is the average of the samples\' limits, rounded up; a result below it is shown '
-                             'as "< limit". A result below its own sample\'s limit is shown as "<" that limit.')
-            own = sorted(el for el, v in common.items() if v is None)
-            if own:
-                lines.append(f'{", ".join(own)}: the samples\' limits differ too much (highest more than '
-                             f'{COMMON_LIMIT_SPREAD:g} × lowest), so each sample\'s own limit is listed under the table.')
-            if not any(v is not None for v in common.values()):
-                lines.append('The mg/kg limit of each sample = LOQ (mg/L) × final volume (mL) ÷ mass (g) × dilution; '
-                             'a result below it is shown as "< limit".')
-    else:
-        if varied and project.settings.dilution_limit_policy == 'scale_with_dilution':
-            lines.append('Limits shown are for the undiluted solution/method; a diluted sample\'s "<" value includes its dilution factor.')
-        if solid:
-            basis = 'dry mass' if project.settings.reporting_basis == 'dry' else 'as-weighed mass'
-            lines.append(f'mg/kg results use the {basis}, the final solution volume and any additional dilution.')
-            if project.settings.limit_policy == 'sample_specific':
-                lines.append('The mg/kg limit of each sample = LOQ (mg/L) × final volume (mL) ÷ mass (g) × dilution; '
-                             'a result below it is shown as "< limit".')
-        lines.append('SD (stdev.) is the corrected within-measurement replicate SD, not a combined measurement uncertainty.')
-        lines.append('\u2191 after a value: above the highest standard (extrapolated; dilute and measure again).  '
-                     f'\u2020 after a value: {off_words}.  '
-                     + (f'\u2021 after a value: {core.BLANK_OFF_WORDS}.  ' if project.settings.correction_model == 'instrument' else '')
-                     + 'These marks are information; see the Remarks.')
-    lines.extend(dilution_lines(analysis))
-    if project.settings.correction_model == 'instrument':
-        lines.append('These are the instrument\'s own results. They are not corrected with the blanks and standards measured with '
-                     'the samples; those were only checked.')
-    else:
-        lines.append('The results are corrected with the blanks and standards measured with the samples.')
-    windows = (project.extra_fields or {}).get(spectra.SPECTRAL_KEY) or {}
-    used = sorted(c for c in windows if any(r.channel == c for r in analysis.results))
-    if used and colour:         # the review workbook only; the report holds only the results
-        lines.append(f'{", ".join(used)}: worked out again from the instrument\'s spectra with the analyst\'s integration '
-                     'window and a calibration line refitted on the same standards (not the instrument\'s own values).')
-    if not colour:
-        lines.append(f'How to cite Plasmatti: {core.APP_CITATION_TEXT}')
+    first = wording.first_lines(project)                # in bold before the other lines
+    lines = wording.table_lines(project, analysis, one_limit=any(v is not None for v in common.values()),
+                                own_limits=bool(own_limits))
     for text in first:
         ws.cell(row, 2, text).font = bold
         row += 1
     for text in lines:
         ws.cell(row, 2, text).font = font
         row += 1
-    if colour:
+    if color:
         row += 1
-        _colour_key(ws, row, 2)
+        _color_key(ws, row, 2, wording.has_limits(analysis))
     ws.column_dimensions['A'].width = 3
     ws.column_dimensions['B'].width = max(22 if own_limits else 16, min(40, max((len(str(k[1])) for k in order), default=10) + 4))
     if weight_col:
@@ -637,292 +489,250 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
     for _, _, c in positions:
         for k in (0, 1):
             ws.column_dimensions[get_column_letter(c + k)].width = max(8.7, widths[c + k] + 2)
-    if colour:
+    if color:
         ws.column_dimensions[get_column_letter(remarks_col)].width = 60
     ws.freeze_panes = 'C4'
     ws.page_setup.orientation = 'landscape'
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = 0
     ws.sheet_properties.pageSetUpPr.fitToPage = True
-    if not colour:
+    if not color:
         # the researcher's report is one sheet; the notes are in the review file and the detailed files
         _literal_strings(wb)
         save_workbook(wb, path)
         return
-    # Notes sheet
-    notes = wb.create_sheet('Notes')
-    notes.append(['Field', 'Value'])
-    st = project.settings
-    info = [
-        ('Run / project', st.project), ('Requester', st.requester),
-        ('ICP-OES method', ((core.method_name(st) or 'not named in the file names')
-                            + ' (preference order and limits: ' + _first_lower(core.limit_table_words(project)) + ')'
-                            if (project.method_recognition or {}).get('status') == 'MASTER'
-                            else methods.describe_method(st.method, methods.load_library())) if st.method else ''),
-        ('Sample type', st.sample_type + (f' ({st.sample_type_source})' if st.sample_type_source else ' (NOT CONFIRMED)')),
-        ('Reporting basis', 'dry mass' if solid and st.reporting_basis == 'dry' else ('as-weighed' if solid else 'solution')),
-        ('Generated', datetime.now(timezone.utc).isoformat(timespec='seconds') + ' (UTC)'),
-        ('Software', f'{core.APP_NAME} {core.APP_VERSION}; review the results before they are reported'),
-        ('Run identification', ident_summary),
-        ('Standard correction', core.CORRECTION_MODELS.get(st.correction_model, st.correction_model)),
-        ('Outlying replicates', core.REPLICATE_RULES.get(st.replicate_rule, st.replicate_rule)
-         + ('' if st.auto_filter else ' (switched off)')),
-        ('Choosing the wavelength', core.channel_score_words(project, analysis)),
-        ('Preference and limits from', core.limit_table_words(project)),
-        ('How to cite Plasmatti', core.APP_CITATION_TEXT),
-    ]
-    if prep_status is not None and not prep_status.get('ready'):
-        info.append(('PREPARATION NOT CONFIRMED', '; '.join(i['message'] for i in prep_status['items'])))
-    last = (project.automatic_run or {}).get('last_check', {})
-    if last.get('review_only'):
-        info.append(('REVIEW ONLY', 'A discrepancy between the CSV and PDF exports was acknowledged; resolve it before reporting.'))
-    for note in project.method_notes:
-        if note.startswith('Method limits file column'):
-            info.append(('Method limit answered by the analyst', note))
-    info.append(('Source cross-checks', source_check_text(project)))
-    pass
-    for note in project.source_warnings or []:
-        if note.startswith(importers.BASIS_NOTE_START):
-            info.append(('DILUTION CHECK NOT POSSIBLE', note[len(importers.BASIS_NOTE_START):]))
-    low_only = sorted({r.element for r in analysis.results
-                       if any(n.startswith('Only the ') and 'standard was usable' in n for n in r.notes)})
-    if low_only:
-        info.append(('Only the low standard usable', ', '.join(low_only) + ': the instrument gave no value for the higher '
-                     'standard on any wavelength; results above the low standard are extrapolated (marked).'))
-    above = defaultdict(int)
-    for r in analysis.results:
-        if any(n.startswith('Above the highest standard') for n in r.notes):
-            above[r.element] += 1
-    if above:
-        info.append(('Above the highest standard (extrapolated; dilute and measure again)',
-                     ', '.join(f'{el}: {n} result{"" if n == 1 else "s"}' for el, n in sorted(above.items()))))
-    checks = getattr(analysis, 'standard_checks', None) or []
-    if checks:
-        info.append((f'Standards more than {core.STANDARD_CHECK_TOLERANCE:.0%} from their nominal value',
-                     ' '.join(core.standard_check_text(c) for c in checks)
-                     + (' The results may be biased; please review.' if st.correction_model == 'instrument' else
-                        ' Results corrected with these standards may be biased; please review.')))
-    for k, v in info:
-        notes.append([k, v])
-    notes.append([])
-    notes.append(['Results needing attention', ''])
-    flagged = [r for r in analysis.results if r.category in ('attention', 'blocked')]
-    if not flagged:
-        notes.append(['None', 'No high RSD, missing limit, blocked calculation or other attention flag.'])
-    for label, text in grouped_attention(flagged):
-        notes.append([label, text])
-    for c in notes[1]:
-        _style_header(c)
-    notes.column_dimensions['A'].width = 34
-    notes.column_dimensions['B'].width = 110
+    _notes_sheet(wb, project, analysis)
     _literal_strings(wb)
     save_workbook(wb, path)
 
 
-def source_check_text(project):
-    """One line per optional source that was compared with the primary replicates."""
-    lines = []
-    for item in (project.source_comparison or {}).get('comparisons', []):
-        name = item.get('secondary', '')
-        if item.get('ignored'):
-            lines.append(f'{name}: not used ({item["ignored"]})')
-        elif item.get('failed'):
-            lines.append(f'{name}: comparison FAILED ({item["failed"]})')
-        elif item.get('kind') == 'summary':
-            n = item.get('counts', {}).get('summary_statistics', 0)
-            lines.append(f'{name} (AVG+STDEV, cross-check only, no value taken from it): {item.get("overlap", 0)} records compared; ' +
-                         ('mean/SD/RSD agree' if not n else f'{n} DIFFERING values'))
-        else:
-            diff = sum(item.get('counts', {}).values())
-            lines.append(f'{name} (PDF): {item.get("overlap", 0)} records compared; ' +
-                         ('all categories agree' if not diff else f'{diff} discrepancies'))
-    return '; '.join(lines) if lines else 'none (replicate source only)'
+def _table(ws, rows, title=None, bold_first=True):
+    """Write rows below what the sheet already holds; `title` (a list of cells) gets the header style."""
+    from openpyxl.styles import Alignment, Font
+    if title:
+        ws.append(title)
+        for c in ws[ws.max_row]:
+            _style_header(c)
+            c.alignment = Alignment(horizontal='left', vertical='center')
+    for r in rows:
+        ws.append(list(r))
+        for n, c in enumerate(ws[ws.max_row]):
+            c.alignment = Alignment(vertical='top', wrap_text=True)
+            if n == 0 and bold_first:
+                c.font = Font(bold=True)
 
 
-def grouped_attention(flagged, limit=12, show=4):
-    """(label, text) rows for the Notes sheet: one row per result when there are few,
-    otherwise one row per element and status with the affected samples named."""
-    if len(flagged) <= limit:
-        return [(f'{r.report_name} - {r.element}', f'{core.CATEGORY_LABELS[r.category]}: {r.status}. ' +
-                 ('; '.join(r.notes[-2:]) if r.category == 'blocked' else '')) for r in flagged]
-    groups = {}
-    for r in flagged:
-        groups.setdefault((r.element, r.category, r.status), []).append(r.report_name)
-    rows = []
-    for (element, category, status), names in sorted(groups.items()):
-        extra = f' and {len(names) - show} more' if len(names) > show else ''
-        rows.append((element, f'{core.CATEGORY_LABELS[category]}: {status} - {len(names)} result(s): ' +
-                     ', '.join(names[:show]) + extra + '. Individual records are in the detailed workbook.'))
-    return rows
+def _notes_sheet(wb, project, analysis):
+    """The sheet "Notes" of the review workbook: how the results were calculated, and which results to check."""
+    ws = wb.create_sheet('Notes')
+    rows = wording.session_rows(project, analysis) + wording.rule_rows(project, analysis)
+    rows.append(('Changes by hand', '\n'.join(wording.changes_by_hand(project, analysis))))
+    rows.append(('How to cite Plasmatti', core.APP_CITATION_TEXT))
+    _table(ws, [(text, '') for text in wording.first_lines(project)] + rows, ['Notes', ''])
+    ws.append([])
+    _table(ws, wording.results_to_check(analysis) or [('None', 'There are no results to check.')], ['Results to check', ''])
+    ws.column_dimensions['A'].width = 40
+    ws.column_dimensions['B'].width = 110
 
 
 def _wavelength_sheet(wb, project, analysis):
-    """'Wavelength choice': the calibration standards of every wavelength read back on the instrument's own line, best
-    first, with a star on the wavelength used. Written only when the file has calibration standards."""
+    """"Wavelengths": the average error of the standards at each wavelength, which one is used, and why."""
     from openpyxl.styles import Font
-    scores = analysis.calibration_scores
-    if not scores:
-        return
-    ws = wb.create_sheet('Wavelength choice')
-    levels = sorted({level for x in scores.values() for level, _ in x['standards']})
-    ws.append(['Element', 'Wavelength', 'Used'] + [f'{level:g} mg/L reads' for level in levels]
-              + ['Average error (%)', 'Chosen by'])
-    words = {'calibration': 'calibration standards', 'check': 'check standards', 'analyst': 'analyst', 'none': 'preference order'}
+    st = project.settings
+    calibrated = st.sample_type == core.SOLID_CALIBRATED
+    ws = wb.create_sheet('Wavelengths')
+    on_calibration = 'calibration' in analysis.channel_basis.values()
+    unit = 'mg/L' if st.channel_score == 'mg_l' else '%'
+    text = 'Plasmatti calculated the average error of the standards at each wavelength. '
+    text += ('The calibration standards of the instrument were used.' if on_calibration else 'The standards measured with the samples were used.')
+    others = sorted(el for el, b in analysis.channel_basis.items() if on_calibration and b == 'check')
+    if others:
+        text += f' For {wording.names(others)}, the standards measured with the samples were used.'
+    ws.append([text])
+    levels = sorted({level for x in analysis.calibration_scores.values() for level, _ in x['standards']}) if on_calibration else []
+    kinds = {wording.limit_kind(c.limit_kind) for c in project.channels.values() if c.dl_mg_l is not None}
+    limit = (kinds.pop() if len(kinds) == 1 else 'Limit') + (' (mg/kg)' if calibrated else ' (mg/L)')
+    priorities = any(c.preference_order is not None for c in project.channels.values())
+    ws.append(['Element', 'Wavelength', 'Used', f'Average error ({unit})', 'Why', limit] + (['Priority'] if priorities else [])
+              + [f'Standard {level:g} mg/L' for level in levels])
     for element in element_order(project, analysis):
+        channels = [(c, cfg) for c, cfg in project.channels.items() if core.split_channel(c)[0] == element]
         used = analysis.selected_channels.get(element)
-        channels = [c for c, cfg in project.channels.items() if core.split_channel(c)[0] == element and cfg.enabled]
-        for c in sorted(channels, key=lambda c: (c not in scores, scores.get(c, {}).get('score', 0), c)):
-            back = dict(scores[c]['standards']) if c in scores else {}
-            ws.append([element, c, '\u2605' if c == used else ''] + [back.get(level, '-') for level in levels]
-                      + [scores[c]['score'] if c in scores else 'no calibration', words.get(analysis.channel_basis.get(element), '') if c == used else ''])
+        for c, cfg in sorted(channels, key=lambda x: (x[0] != used, x[0])):
+            back = dict((analysis.calibration_scores.get(c) or {}).get('standards') or [])
+            ws.append([element, c, '\u2713' if c == used else '', wording.wavelength_error(project, analysis, element, c),
+                       wording.why_wavelength(project, analysis, element, c), cfg.dl_mg_kg if calibrated else cfg.dl_mg_l]
+                      + ([cfg.preference_order] if priorities else []) + [back.get(level) for level in levels])
+            ws.cell(ws.max_row, 4).number_format = '0.00' if unit == '%' else '0.0000'
             for k in range(len(levels)):
-                ws.cell(ws.max_row, 4 + k).number_format = '0.000'
-            ws.cell(ws.max_row, 4 + len(levels)).number_format = '0.00'
+                ws.cell(ws.max_row, 7 + priorities + k).number_format = '0.000'
             if c == used:
                 for cell in ws[ws.max_row]:
                     cell.font = Font(bold=True)
 
 
+def calculation_columns(project, analysis):
+    """The columns of the sheet "Calculation steps" in the order of the calculation: [(title, function of a result)]. Only
+    the columns that this session needs."""
+    st = project.settings
+    book = core._reading_lookup(project.readings)
+    solid = st.sample_type == 'Solid'
+    unit = core.report_unit(st)
+    results = analysis.results
+
+    def used_mean(r):
+        reading = book.get((r.sequence, r.channel))
+        if 'BLOCKED' in r.flags or reading is None:
+            return None
+        if r.rejected_indices:
+            kept = [reading.replicates[i - 1] for i in r.kept_indices]
+            return sum(kept) / len(kept)
+        return r.original_mean if math.isfinite(r.original_mean) else None
+
+    def number(x):
+        return x if isinstance(x, (int, float)) and math.isfinite(x) else None
+    drift = any(any(n.startswith(core.DRIFT_NOTE_START) for n in r.notes) for r in results)
+    line = any(r.cal_slope is not None for r in results)
+    one = any(r.cal_slope is None and r.standard_factor is not None for r in results) and not drift
+    cols = [('Measurement', lambda r: r.sequence), ('Sample', lambda r: r.report_name), ('Element', lambda r: r.element),
+            ('Wavelength', lambda r: r.channel),
+            ('Replicates removed', lambda r: ', '.join(map(str, r.rejected_indices))),
+            ('Mean of the replicates used (mg/L)', used_mean),
+            ('RSD (%)', lambda r: number(r.rsd_final))]
+    if st.correction_model != 'instrument':
+        cols.append(('Sample blank (mg/L)', lambda r: r.blank))
+    if line:
+        cols += [('Intercept (mg/L)', lambda r: r.cal_intercept), ('Slope', lambda r: r.cal_slope)]
+    if one or (drift and st.correction_model != 'instrument'):
+        if one:
+            cols.append(('Standard (mg/L)', lambda r: r.standard_level if r.cal_slope is None else None))
+        cols.append(('Correction factor', lambda r: r.standard_factor if r.cal_slope is None else None))
+    cols += [('Measured solution (mg/L)', lambda r: r.solution_mg_l if r.solution_mg_l is not None else r.corrected_mean_mg_l),
+             ('Dilution factor', lambda r: r.applied_dilution)]
+    if solid:
+        cols += [('Final volume (mL)', lambda r: r.volume_ml), ('Mass (g)', lambda r: r.mass_used_g)]
+    cols += [(f'Result ({unit})', lambda r: r.report_value if 'BLOCKED' not in r.flags else None),
+             ('SD', lambda r: r.report_sd if 'BLOCKED' not in r.flags else None), ('Limit', lambda r: r.dl),
+             ('Status', lambda r: wording.status_text(r) if 'BLOCKED' not in r.flags else f'Not calculated. {wording.reason_text(r)}')]
+    return cols
+
+
+def calculation_formula(project, analysis):
+    """The line above the sheet "Calculation steps"."""
+    st = project.settings
+    titles = [t for t, _ in calculation_columns(project, analysis)]
+    if st.correction_model == 'instrument':
+        text = 'Measured solution = mean.'
+    elif 'Slope' in titles:
+        text = 'Measured solution = (mean \u2212 sample blank \u2212 intercept) / slope.'
+    elif 'Standard (mg/L)' in titles:
+        text = 'Measured solution = (mean \u2212 sample blank) / correction factor.'
+    else:
+        text = 'Measured solution = mean / correction factor \u2212 sample blank.'
+    text += ' Result = measured solution \u00d7 dilution factor' + (' \u00d7 final volume / mass.' if st.sample_type == 'Solid' else '.')
+    factor = core.unit_choices(st.sample_type)[core.report_unit(st)]
+    if factor != 1:
+        text += f' The result in {core.report_unit(st)} is this value \u00d7 {factor:g}.'
+    return text
+
+
 def write_detailed_workbook(project, analysis, path, prep_status=None, ident_summary=''):
-    """Write the detailed calculations workbook: every result with its intermediate values, the standards, the
-    wavelength scores, the rules and the notes."""
+    """Write the workbook with all numbers of the calculation: the results, every step of each calculation, the
+    wavelengths, the replicates, and the information about the session."""
     from openpyxl import Workbook
-    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.styles import Font, Alignment
     from openpyxl.utils import get_column_letter
     wb = Workbook()
-    report = wb.active
-    report.title = 'Results'
-    uf_report = core.unit_choices(project.settings.sample_type)[core.report_unit(project.settings)]
-    hdr = ['Sample', 'Element', 'Wavelength / view', 'Result', 'SD', 'Units', 'Status', 'Category', 'Marks']
-    report.append(hdr)
-    for r in analysis.results:
-        concentration, uncertainty, numeric = _quant(r)
-        report.append([r.report_name, r.element, r.channel, concentration, uncertainty, r.units, r.status,
-                       core.SCREEN_LABELS[core.screen_category(r)], '; '.join(_mark_words(r))])
-        for col in (4, 5, 8):
-            _paint_result(report.cell(report.max_row, col), r)
+    unit = core.report_unit(project.settings)
+    uf_report = core.unit_choices(project.settings.sample_type)[unit]
+    results = wb.active
+    results.title = 'Results'
+    results.append(['Sample', 'Element', 'Wavelength', 'Result', 'SD', 'Unit', 'Status'])
+
+    def paint(cell, r):
+        _paint_result(cell, r)
+
+    def put(ws, row, col, r):
+        """The result and its SD in two cells, with the decimals of the report."""
+        value, sd, numeric = _quant(r)
+        cells = ws.cell(row, col, value), ws.cell(row, col + 1, sd)
+        for cell in cells:
+            paint(cell, r)
+            cell.alignment = Alignment(horizontal='right')
         if numeric:
-            d = core.display_decimals(concentration, uf_report)
-            report.cell(report.max_row, 4).number_format = _num_format(d)
-            if isinstance(uncertainty, (float, int)):
-                report.cell(report.max_row, 5).number_format = _num_format(d + 1)
-    matrix = wb.create_sheet('Sample matrix', 1)
+            d = core.display_decimals(value, uf_report)
+            cells[0].number_format = _num_format(d)
+            if isinstance(sd, (float, int)):
+                cells[1].number_format = _num_format(d + 1)
+    for r in analysis.results:
+        results.append([r.report_name, r.element, r.channel, None, None, r.units, wording.status_text(r)])
+        put(results, results.max_row, 4, r)
+    matrix = wb.create_sheet('Results by sample')
     elements = element_order(project, analysis)
-    matrix.append(['Sequence', 'Sample (' + core.report_unit(project.settings) + ')']
-                  + [cell for element in elements for cell in (element, element + ' SD')])
-    grouped = defaultdict(dict)
+    matrix.append(['Measurement', 'Sample'] + [cell for el in elements for cell in (f'{el} ({unit})', f'SD of {el}')])
+    order, by_sample = report_rows(analysis)
+    for key in order:
+        matrix.append(list(key))
+        for j, el in enumerate(elements):
+            r = by_sample[key].get(el)
+            if r is not None:
+                put(matrix, matrix.max_row, 3 + 2 * j, r)
+    steps = wb.create_sheet('Calculation steps')
+    steps.append([calculation_formula(project, analysis)])
+    columns = calculation_columns(project, analysis)
+    steps.append([title for title, _ in columns])
     for r in analysis.results:
-        grouped[(r.sequence, r.report_name)][r.element] = r
-    for (seq, name), values in sorted(grouped.items()):
-        row = [seq, name]
-        for element in elements:
-            result = values.get(element)
-            if result:
-                v, s, _ = _quant(result)
-                row.extend((v, s))
-            else:
-                row.extend(('-', core.NO_SD))
-        matrix.append(row)
-        for j, element in enumerate(elements):
-            result = values.get(element)
-            if result:
-                _paint_result(matrix.cell(matrix.max_row, 3 + 2 * j), result)
-                _paint_result(matrix.cell(matrix.max_row, 4 + 2 * j), result)
-                v, s, numeric = _quant(result)
-                if numeric:
-                    d = core.display_decimals(v, uf_report)
-                    matrix.cell(matrix.max_row, 3 + 2 * j).number_format = _num_format(d)
-                    if isinstance(s, (int, float)):
-                        matrix.cell(matrix.max_row, 4 + 2 * j).number_format = _num_format(d + 1)
-    qc = wb.create_sheet('QC and calculation trail')
-    qc_headers = ['Sequence', 'Autosampler pos', 'Sample ID', 'Element', 'Channel', 'Raw mean mg/L',
-                  'Blank mg/L', 'Standard level mg/L', 'Standard factor', 'Corrected mean mg/L',
-                  'Corrected SD mg/L', 'Dilution', 'Final numeric result', 'Final SD', 'Reporting limit',
-                  'Initial raw RSD %', 'Retained raw RSD %', 'N kept', 'Kept replicates', 'Rejected replicates',
-                  'Status', 'Notes', 'Limit kind', 'Limit policy', 'Statistics basis', 'Corrected RSD %',
-                  'Low-standard candidate mg/L', 'High-standard candidate mg/L', 'Switch threshold mg/L',
-                  'Mass used g', 'Final volume mL', 'Solution mg/L (solids)', 'Solution SD mg/L (solids)', 'Category',
-                  'Standard correction', 'Calibration slope a', 'Calibration intercept b mg/L',
-                  'Concentration in measured solution mg/L', 'Replicate rule', 'Unit']
-    qc.append(qc_headers)
-    for r in analysis.results:
-        qc.append([r.sequence, r.position, r.sample_id, r.element, r.channel,
-                   r.original_mean, r.blank, r.standard_level, r.standard_factor,
-                   r.corrected_mean_mg_l, r.corrected_sd_mg_l, r.applied_dilution,
-                   r.report_value, r.report_sd, r.dl, r.rsd_initial if math.isfinite(r.rsd_initial) else None,
-                   r.rsd_final if math.isfinite(r.rsd_final) else None, r.n_kept,
-                   ', '.join(map(str, r.kept_indices)), ', '.join(map(str, r.rejected_indices)),
-                   r.status, ' '.join(r.notes), r.limit_kind, r.limit_policy, r.statistics_basis, r.corrected_rsd,
-                   r.low_candidate_mg_l, r.high_candidate_mg_l, r.regime_threshold_mg_l, r.mass_used_g, r.volume_ml,
-                   r.solution_value, r.solution_sd, core.CATEGORY_LABELS.get(r.category, r.category),
-                   core.CORRECTION_MODELS.get(r.correction_model, r.correction_model), r.cal_slope, r.cal_intercept,
-                   r.solution_mg_l, core.REPLICATE_RULES.get(r.replicate_rule, r.replicate_rule), r.units])
+        steps.append([f(r) for _, f in columns])
     _wavelength_sheet(wb, project, analysis)
-    ranks = wb.create_sheet('Channel selection')
-    ranks.append(['Element', 'Channel', 'Mean abs standard difference ' + ('%' if project.settings.channel_score != 'mg_l' else 'mg/L'), 'Preference order',
-                  'Selected', 'Solution limit mg/L', 'Stored solid limit mg/kg', 'Limit kind', 'Source table', 'Source SHA256'])
-    for ch, cfg in sorted(project.channels.items()):
-        ranks.append([core.split_channel(ch)[0], ch, analysis.channel_scores.get(ch), cfg.preference_order,
-                      'Yes' if analysis.selected_channels.get(core.split_channel(ch)[0]) == ch else '',
-                      cfg.dl_mg_l, cfg.dl_mg_kg, cfg.limit_kind, cfg.limit_source, cfg.limit_source_sha256])
-    meta = wb.create_sheet('Run information')
-    meta.append(['Field', 'Value'])
-    last = (project.automatic_run or {}).get('last_check', {})
-    for key, value in [('Application', core.APP_NAME), ('How to cite Plasmatti', core.APP_CITATION_TEXT), ('Run', project.settings.project),
-                       ('Demo data', str(project.demo)), ('Sample type', project.settings.sample_type),
-                       ('Sample type evidence', project.settings.sample_type_source or 'NOT CONFIRMED'),
-                       ('Reporting basis (solids)', project.settings.reporting_basis),
-                       ('Requester', project.settings.requester), ('Method', project.settings.method),
-                       ('Method recognition', (project.method_recognition or {}).get('status', '')),
-                       ('Identification ready', str(last.get('ready', 'not checked'))),
-                       ('Identification summary', ident_summary),
-                       ('Review-only source discrepancy', str(last.get('review_only', False))),
-                       ('Preparation confirmed', str(bool(prep_status and prep_status.get('ready'))))]:
-        meta.append([key, value])
-    for key in ('statistics_basis', 'limit_policy', 'dilution_limit_policy', 'boundary_policy', 'auto_filter'):
-        meta.append([key, str(getattr(project.settings, key))])
-    meta.append(['SD definition', 'Corrected within-measurement replicate SD; not combined measurement uncertainty.'])
-    meta.append(['IMPORTANT', 'Review the marks, the identification of the measurements and the settings before the results are reported. Export is not validation.'])
-    for item in project.source_manifest:
-        meta.append(['Source file SHA256 (import snapshot)', f'{item["path"]}: {item["sha256"]}'])
-    for event in project.decision_log:
-        meta.append(['Recorded decision', json.dumps({k: v for k, v in event.items() if k != 'rows'}, ensure_ascii=False, default=str)])
-    for note in project.migration_notes:
-        meta.append(['Project migration', note])
-    for note in analysis.notes:
-        meta.append(['Processing note', note])
-    replicates_sheet = wb.create_sheet('Replicate audit')
-    replicates_sheet.append(['Sequence', 'Sample', 'Element', 'Analytical channel',
-                             'Raw replicate index', 'Raw concentration mg/L', 'Accepted',
-                             'Corrected concentration mg/L'])
+    reps = wb.create_sheet('Replicates')
+    reps.append(['Measurement', 'Sample', 'Element', 'Wavelength', 'Replicate', 'Measured (mg/L)', 'Used', 'Reason', 'Corrected (mg/L)'])
+    test = core.replicate_test_name(project.settings.replicate_rule)
     for r in analysis.results:
-        corrected_lookup = dict(zip(r.kept_indices, r.corrected_replicates_mg_l))
+        corrected = dict(zip(r.kept_indices, r.corrected_replicates_mg_l))
+        a = project.assignments.get(r.sequence)
+        by_hand = (getattr(a, 'replicate_exclusions', None) or {}).get(r.channel) or {}
         for idx, raw in enumerate(r.raw_replicates, start=1):
-            replicates_sheet.append([r.sequence, r.report_name, r.element, r.channel,
-                                     idx, raw, 'Not processed' if 'BLOCKED' in r.flags else ('Yes' if idx in r.kept_indices else 'No'),
-                                     corrected_lookup.get(idx)])
+            blocked, used = 'BLOCKED' in r.flags, idx in r.kept_indices
+            why = ('' if used or blocked else f'Removed by hand: {by_hand.get("reason", "")}'.rstrip(': ') if by_hand.get('replicates') else test)
+            reps.append([r.sequence, r.report_name, r.element, r.channel, idx, raw,
+                         'Not calculated' if blocked else 'Yes' if used else 'No', why, corrected.get(idx)])
+    info = wb.create_sheet('Information')
+    rows = wording.session_rows(project, analysis) + wording.rule_rows(project, analysis)
+    rows.append(('Changes by hand', '\n'.join(wording.changes_by_hand(project, analysis))))
+    rows.append(('How to cite Plasmatti', core.APP_CITATION_TEXT))
+    _table(info, [(text, '') for text in wording.first_lines(project)] + rows, ['About this session', ''])
+    if project.source_manifest:
+        info.append([])
+        _table(info, [(Path(item['path']).name, item['sha256']) for item in project.source_manifest], ['Files', 'Checksum (SHA-256)'])
+        _table(info, [('', 'The checksum shows that a file has not been changed.')])
+    info.append([])
+    _table(info, wording.history(project), ['History', 'What was decided'], bold_first=False)
+    notes = wording.note_sentences(analysis)
+    if notes:
+        info.append([])
+        _table(info, [('', n) for n in notes], ['Other notes', ''])
+    info.column_dimensions['A'].width = 40
+    info.column_dimensions['B'].width = 110
     for sheet in wb.worksheets:
-        sheet.freeze_panes = 'A2'
-        sheet.auto_filter.ref = sheet.dimensions if sheet != meta else None
-        sheet.row_dimensions[1].height = 27
-        for c in sheet[1]:
+        if sheet is info:
+            continue
+        head = 2 if sheet.title in ('Calculation steps', 'Wavelengths') else 1       # a line of text stands above the table
+        sheet.freeze_panes = f'A{head + 1}'
+        last = get_column_letter(sheet.max_column)
+        sheet.auto_filter.ref = f'A{head}:{last}{sheet.max_row}'
+        sheet.row_dimensions[head].height = 30
+        for c in sheet[head]:
             _style_header(c)
             c.alignment = Alignment(vertical='center', wrap_text=True)
-        for column in sheet.columns:
-            letter = get_column_letter(column[0].column)
-            lengths = [len(str(cell.value or '')) for cell in list(column)[:150]]
-            sheet.column_dimensions[letter].width = min(max(13, max(lengths, default=10) + 2), 45)
-        if sheet.title not in ('Results', 'Sample matrix'):        # those carry the result colours instead
-            for i in range(2, sheet.max_row + 1):
-                if i % 2 == 0:
-                    for cell in sheet[i]:
-                        cell.fill = PatternFill('solid', fgColor='F1F5F9')
-        if sheet.title == 'QC and calculation trail':
-            status_col = 21
-            for row_idx in range(2, sheet.max_row + 1):
-                status = str(sheet.cell(row_idx, status_col).value or '')
-                if core.result_category(status.split(' + ')) in ('attention', 'blocked'):
-                    sheet.cell(row_idx, status_col).font = Font(bold=True, color='9A3412')
+        for column in sheet.iter_cols(min_row=head):
+            texts = []
+            for cell in list(column)[1:200]:
+                v = cell.value
+                texts.append(len(f'{v:.6g}' if isinstance(v, float) else str(v if v is not None else '')))
+            longest_word = max((len(w) for w in str(column[0].value or '').split()), default=6)
+            sheet.column_dimensions[get_column_letter(column[0].column)].width = min(max(longest_word + 4, 9, max(texts, default=8) + 2), 70)
+        if head == 2:
+            sheet['A1'].font = Font(italic=True)
     _literal_strings(wb)
     save_workbook(wb, path)
 
@@ -931,10 +741,9 @@ def write_results_csv(analysis, path):
     """Write the results to a new CSV file, with the citation as the last row."""
     with open(path, 'x', encoding='utf-8-sig', newline='') as fh:
         writer = csv.writer(fh)
-        writer.writerow(['Sample', 'Element', 'Wavelength / view', 'Result', 'SD', 'Units', 'Status', 'Category', 'Marks'])
+        writer.writerow(['Sample', 'Element', 'Wavelength', 'Result', 'SD', 'Unit', 'Status'])
         for r in analysis.results:
-            writer.writerow([_csv_safe(r.report_name), r.element, r.channel, r.reported, r.sd_display, r.units,
-                             r.status, r.category, '; '.join(_mark_words(r))])
+            writer.writerow([_csv_safe(r.report_name), r.element, r.channel, r.reported, r.sd_display, r.units, wording.status_text(r)])
         # the citation in every output file (G1): a last row after an empty one, so the header row stays the first
         writer.writerow([])
         writer.writerow(['How to cite Plasmatti', core.APP_CITATION_TEXT])
@@ -1000,7 +809,7 @@ def export_analysis(project, analysis, output_folder, extra_files=False) -> Dict
              'ICP results - report': str(folder / 'ICP results - report.xlsx'),
              'Detailed explanations': str(folder / word_report.CALC_DOCX_NAME),
              'Detailed calculations': str(folder / 'Detailed calculations.xlsx'),
-             'Project': str(folder / 'Project.plasmati.json')}
+             'Project': str(folder / 'Project.plasmatti.json')}
     if extra_files:
         paths.update({'CSV': str(folder / 'Results.csv'), 'Audit JSON': str(folder / 'Audit.json')})
     paths['Excel'] = paths['Detailed calculations']         # older name, kept for scripts
@@ -1008,7 +817,7 @@ def export_analysis(project, analysis, output_folder, extra_files=False) -> Dict
     paths['ICP results'] = paths['ICP results - review']                     # older names, kept for scripts
     paths['ICP results (black and white)'] = paths['ICP results - report']
     write_researcher_workbook(project, analysis, paths['ICP results - review'], prep, ident)
-    write_researcher_workbook(project, analysis, paths['ICP results - report'], prep, ident, colour=False)
+    write_researcher_workbook(project, analysis, paths['ICP results - report'], prep, ident, color=False)
     word_report.write_calculation_docx(project, analysis, paths['Detailed explanations'])
     write_detailed_workbook(project, analysis, paths['Detailed calculations'], prep, ident)
     history.save_project(project, paths['Project'])

@@ -90,7 +90,7 @@ class DemoData(unittest.TestCase):
                     # the made-up spectra carry a little detector noise
                     self.assertAlmostEqual(conc[r.sequence], mean, delta=1e-5 + 1e-4 * abs(mean), msg=f'{channel} {r.sequence}')
 
-    def test_neighbour_line_changes_the_result_when_included(self):
+    def test_neighbor_line_changes_the_result_when_included(self):
         grid = P.demo_instrument_data(P.load_demo(prepared=True))[1][P.DEMO_INTERFERED_CHANNEL]
         window, _ = P.starting_window(grid)
         wide = dict(window, end=15, right=18)
@@ -122,9 +122,9 @@ class Smooth(unittest.TestCase):
         check = P.calibration_check(curve)
         one = next(r for r in check['rows'] if r['conc'] == 1.0)
         self.assertAlmostEqual(one['recovery'], 70.0)
-        self.assertTrue(any('read back' in f for f in one['flags']))
+        self.assertTrue(any('More than 10 % wrong' in f for f in one['flags']))
         twenty = next(r for r in check['rows'] if r['conc'] == 20.0)
-        self.assertFalse(any('read back' in f for f in twenty['flags']))
+        self.assertFalse(any('More than 10 % wrong' in f for f in twenty['flags']))
 
 
 class InstrumentWindow(unittest.TestCase):
@@ -157,14 +157,14 @@ class CalibrationFlags(unittest.TestCase):
             {'conc': 20.0, 'intensity': -5000.0, 'used': True, 'blank': False}]}
         check = P.calibration_check(curve)
         self.assertTrue(check['no_line'])
-        self.assertIn('goes downwards', check['flags'][0])
+        self.assertIn('does not increase with the concentration', check['flags'][0])
 
     def test_poor_r_is_marked(self):
         curve = {'linear': True, 'intercept': 0.0, 'slope': 100.0, 'r': 0.97, 'points': [
             {'conc': 0.0, 'intensity': 0.0, 'used': True, 'blank': True},
             {'conc': 5.0, 'intensity': 500.0, 'used': True, 'blank': False},
             {'conc': 20.0, 'intensity': 2000.0, 'used': True, 'blank': False}]}
-        self.assertTrue(any('poor calibration' in f for f in P.calibration_check(curve)['flags']))
+        self.assertTrue(any('correlation coefficient (r) is below' in f for f in P.calibration_check(curve)['flags']))
 
     def test_left_out_standards_are_named(self):
         curve = {'linear': True, 'intercept': 0.0, 'slope': 100.0, 'r': 1.0,

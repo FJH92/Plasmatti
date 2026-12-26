@@ -1,4 +1,4 @@
-"""Advanced tools window: every tab opens on the demo session and no result changes."""
+"""The window "Plots": every tab opens on the demo session and no result changes."""
 import importlib.util
 import os
 import sys
@@ -37,7 +37,9 @@ class AdvancedTools(unittest.TestCase):
         self.assertTrue(dialog.rep_plot.series)
         self.assertTrue(dialog.cor_plot.series)
         self.assertTrue(dialog.drift_plot.series)
-        self.assertIn('Demo: this calibration is made up', dialog.cal_text.text())
+        self.assertIn('The calibration of the demo is invented', dialog.cal_text.text())
+        self.assertEqual([dialog.tabs.tabText(i) for i in range(dialog.tabs.count())],
+                         ['Replicates', 'Spectra', 'Standards', 'Changes during the run', 'Instrument calibration'])
         for k in range(dialog.element_box.count()):
             dialog.element_box.setCurrentIndex(k)
             app.processEvents()
@@ -49,10 +51,11 @@ class AdvancedTools(unittest.TestCase):
     def test_ticks(self):
         self.assertEqual(P.nice_ticks(0, 10, 5), [0, 2, 4, 6, 8, 10])
         self.assertEqual(P.tick_text(0.0), '0')
+        self.assertEqual(P.tick_text(200000.0), '200,000')
 
 
 class DatabaseHelpers(unittest.TestCase):
-    def test_database_recognised_by_extension(self):
+    def test_database_recognized_by_extension(self):
         self.assertTrue(P.is_instrument_database('C:/pe/results.MDB'))
         self.assertFalse(P.is_instrument_database('run.csv'))
 

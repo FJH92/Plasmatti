@@ -110,7 +110,7 @@ class LongLayout(unittest.TestCase):
         path.write_text(text, encoding='utf-8')
         return path
 
-    def test_recognised_headers_with_replicates(self):
+    def test_recognized_headers_with_replicates(self):
         text = ('Solution Label,Rack:Tube,Element,Replicate,Soln Conc,Unit\n'
                 'Blank,1:1,Ca 317.933 nm,1,0.010,mg/L\nBlank,1:1,Ca 317.933 nm,2,0.012,mg/L\nBlank,1:1,Ca 317.933 nm,3,0.011,mg/L\n'
                 'River,1:2,Ca 317.933 nm,1,12.0,mg/L\nRiver,1:2,Ca 317.933 nm,2,12.2,mg/L\nRiver,1:2,Ca 317.933 nm,3,12.1,mg/L\n'
@@ -295,7 +295,7 @@ class AgilentLayout(unittest.TestCase):
         path.write_text(self.HEADER + body, encoding='utf-8')
         return path
 
-    def test_recognised(self):
+    def test_recognized(self):
         body = ('Blank,BLK,1/1/2026 10:00,Ca 317.933,Ca axial,,0.01,0.01,ppm,100,0.001,10,-,-,-,-,3,0.01,0.011,0.009\n'
                 'Blank,BLK,1/1/2026 10:00,Y 371.029,Y,,1,1,Ratio,500,0,0,-,-,-,-,3,1,1,1\n'
                 'Std 1,STD,1/1/2026 10:02,Ca 317.933,Ca axial,,1,1,ppm,9000,-,-,-,-,-,-,3,1,1,1\n'

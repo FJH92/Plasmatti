@@ -1,5 +1,5 @@
-"""Invented demo exports in the layouts of other instruments' software (general version of Plasmatti).
-No value comes from a real sample or laboratory. Usage: python make_vendor_demos.py OUT_DIR"""
+"""Writes the invented test files in the layouts of other instruments' software (tests/files/other_instruments).
+No value comes from a real sample or laboratory. Usage: python tools/make_test_files.py OUT_DIR"""
 import csv
 import datetime
 import random
@@ -186,9 +186,9 @@ def generic():
     (OUT / 'Table with one row per replicate (invented).csv').write_text('\n'.join(rows) + '\n', encoding='utf-8')
 
 
-ABOUT = """DEMO DATA - INVENTED, NOT REAL MEASUREMENTS
+ABOUT = """TEST FILES - INVENTED, NOT REAL MEASUREMENTS
 
-These demo files were made up for learning Plasmatti. No value comes from a real sample or laboratory.
+These files were made up for testing Plasmatti. No value comes from a real sample or laboratory.
 Each file is written in the layout of another instrument's software, so it goes through the same import as a
 real file of that software. The names of the software are used only to describe the layouts.
 
@@ -225,5 +225,5 @@ if __name__ == '__main__':
     prodigy()
     generic()
     table = '\n'.join(f'  {n:<15}' + '  '.join(f'{el} {v:g}' for el, v in c.items()) for n, c in SAMPLES.items())
-    (OUT / 'ABOUT_DEMO.txt').write_text(ABOUT.replace('{TABLE}', table + '\n'), encoding='utf-8')
+    (OUT / 'ABOUT.txt').write_text(ABOUT.replace('{TABLE}', table + '\n'), encoding='utf-8')
     print('\n'.join(sorted(p.name for p in OUT.iterdir())))

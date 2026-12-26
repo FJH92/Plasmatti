@@ -14,7 +14,7 @@ except ImportError:
     HAVE_QT = False
 
 HERE = Path(__file__).resolve().parents[1]
-from plasmatti_target import load
+from plasmatti_target import load, FILES
 
 P, COMMAND, COMMAND_ENV = load()
 
@@ -43,11 +43,12 @@ class DemoWindow(unittest.TestCase):
             page = wz.currentPage()
             if type(page).__name__ == 'ResultsPage':
                 break
-            for button in page.findChildren(QPushButton):
-                if button.text() == 'Yes, these are the blocks' and button.isVisible():
-                    button.click()                              # the Thermo demo was measured in two blocks
-                    self.pump()
+            for _ in range(5):                                       # blocks, one blank, standards on one side
+                button = next((b for b in page.findChildren(QPushButton) if b.text().startswith('Yes') and b.isVisible()), None)
+                if type(page).__name__ != 'QuestionsPage' or button is None:
                     break
+                button.click()
+                self.pump()
             if type(page).__name__ == 'PreparationPage':
                 if not (page.panel.liquid.isChecked() or page.panel.solid.isChecked()):
                     page.panel.liquid.setChecked(True)          # the user answers this, as for a real file
@@ -60,8 +61,15 @@ class DemoWindow(unittest.TestCase):
             self.assertNotEqual(wz.currentId(), before, f'Next does not move on from {type(page).__name__}')
         return {(r.sample_id, r.element): r.corrected_mean_mg_l for r in wz.analysis.results}
 
-    def test_demos_of_other_instruments(self):
-        """Each menu entry shows its own file, also when another demo was open before."""
+    def open_file(self, wz, path):
+        while type(wz.currentPage()).__name__ != 'ImportPage':
+            wz.back()
+            self.pump()
+        wz.currentPage().add_files([str(path)])
+        self.pump(80)
+
+    def test_files_of_different_instruments_one_after_the_other(self):
+        """Each file shows its own results, also when a demo or another file was open before."""
         wz = P.PlasmattiWizard()
         wz.show()
         self.pump()
@@ -70,15 +78,14 @@ class DemoWindow(unittest.TestCase):
         wz.currentPage().demo_btn.click()
         self.pump(80)
         self.assertIn(('Wastewater 1:10', 'Ca'), self.results(wz))
-        for name, file_name in P.VENDOR_DEMOS.items():
-            with self.subTest(name):
-                while type(wz.currentPage()).__name__ != 'ImportPage':
-                    wz.back()
-                    self.pump()
-                wz.currentPage().vendor_demo(name)
-                self.pump(80)
+        for path in sorted((FILES / 'other_instruments').iterdir()):
+            if 'invented' not in path.name:
+                continue
+            with self.subTest(path.name):
+                self.open_file(wz, path)
+                self.assertIn('Measurement file added. Click Next to check it.', wz.currentPage().status.text())
                 got = self.results(wz)
-                self.assertEqual([Path(p).name for p in wz.project.source_paths], [file_name])
+                self.assertEqual([Path(p).name for p in wz.project.source_paths], [path.name])
                 self.assertEqual(len(got), 32)                       # eight samples, four elements
                 self.assertAlmostEqual(got[('Mineral water', 'Ca')], 78.0, delta=1.6)
         self.assertEqual(self.errors, [])
@@ -111,7 +118,7 @@ class DemoWindow(unittest.TestCase):
         self.pump(200)
         files = sorted(f for _, _, fs in os.walk(out) for f in fs)
         self.assertEqual(files, ['Detailed calculations.xlsx', 'Detailed explanations.docx', 'ICP results - report.xlsx',
-                                 'ICP results - review.xlsx', 'Project.plasmati.json'])
+                                 'ICP results - review.xlsx', 'Project.plasmatti.json'])
         self.assertEqual(self.errors, [])
         wz.close()
 

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from plasmatti_target import load
+from plasmatti_target import load, PERKINELMER
 
 P, COMMAND, COMMAND_ENV = load()
 from plasmatti import identification, importers  # noqa: E402
@@ -14,7 +14,7 @@ from plasmatti import identification, importers  # noqa: E402
 class CsvIsTheSource(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        csv_path, self.map_path = identification.demo_paths()
+        csv_path, self.map_path = PERKINELMER
         folder = Path(self.tmp.name)
         self.csv = str(shutil.copy(csv_path, folder / 'demo replicates.csv'))
         self.pdf = folder / 'demo replicates.pdf'

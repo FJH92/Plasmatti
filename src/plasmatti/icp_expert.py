@@ -1,7 +1,7 @@
 """Reads the worksheets (.esws) of Agilent ICP Expert: the instrument's own file, without an export.
 
 A worksheet is a ZIP archive that is not encrypted; its parts are stored in Microsoft's published binary format
-(see nrbf.py). Plasmatti reads the names and types of the solutions, their dilutions, the emission lines with their
+(see nrbf.py). Plasmatti reads the names and types of the solutions, their dilutions, the wavelengths with their
 view and unit, and the concentration of every replicate. Nothing in the worksheet is changed."""
 from __future__ import annotations
 
@@ -84,7 +84,7 @@ def _check_run(numbers, solutions):
             raise Damaged(f'measurement {number} has an earlier time than the measurement before it')
     lines = {tuple(sorted(m['ElementWavelengthId'] for m in s['Measurements'])) for s in solutions}
     if len(lines) != 1 or len(set(next(iter(lines)))) != len(next(iter(lines))):
-        raise Damaged('the measurements do not have the same emission lines')
+        raise Damaged('the measurements do not have the same wavelengths')
 
 
 def _part(archive, name):
@@ -131,7 +131,7 @@ def _read(z, ve):
                 if isinstance(d, dict) and d.get('Key'):
                     solutions_defined[d['Key']] = d
 
-    # the name of each emission line in Plasmatti; the same line measured twice is numbered
+    # the name of each wavelength in Plasmatti; the same line measured twice is numbered
     channels, seen, twins = {}, defaultdict(int), defaultdict(list)
     for key, w in sorted(raw_lines.items()):
         if _code(w['LineType']) == INTERNAL_STANDARD_LINE:

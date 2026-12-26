@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "origin": "Library of the real example: the limit table and the multi-element standard of this run",
- "notice": "The limits (LOQ) and the preference order of the emission lines used for this run of one PerkinElmer Optima ICP-OES. They are not valid for another instrument, method or sample preparation (docs/method_library.md).",
+ "notice": "The limits (LOQ) and the preference order of the wavelengths used for this run of one PerkinElmer Optima ICP-OES. They are not valid for another instrument, method or sample preparation (docs/method_library.md).",
  "master_id": "own limit table",
  "methods": [
   {

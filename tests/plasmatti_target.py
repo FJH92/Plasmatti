@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+FILES = Path(__file__).resolve().parent / 'files'          # invented files in the layouts of different instruments
+PERKINELMER = [str(FILES / 'perkinelmer' / n) for n in ('Demo session replicates as csv.csv', 'Autosampler file.csv')]
 
 
 def load():

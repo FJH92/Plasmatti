@@ -22,8 +22,8 @@ from . import icp_expert
 # Exports of other instruments (Thermo Qtegra, Agilent ICP Expert and others)
 # --------------------------------------------------------------------------
 # An export of another instrument's software is read as a table and turned into readings by a profile: which rows
-# hold the headers, which column holds the solution name, the emission line, the mean, the SD, the replicates and
-# the standards' nominal concentrations. Known layouts are recognised from their content; any other is described
+# hold the headers, which column holds the solution name, the wavelength, the mean, the SD, the replicates and
+# the standards' nominal concentrations. Known layouts are recognized from their content; any other is described
 # once by the user in the column dialog and saved as a profile for the next file from the same instrument.
 
 VENDOR_UNITS = {'mg/l': 1.0, 'ppm': 1.0, 'mg/dm3': 1.0, 'µg/l': 1e-3, 'ug/l': 1e-3, 'μg/l': 1e-3, 'ppb': 1e-3,
@@ -40,7 +40,7 @@ VENDOR_PROFILE_VERSION = 1
 
 
 def vendor_channel(text):
-    """Plasmatti's name of an emission line ("Ca 317.933 axial") from the way another software writes it, or None.
+    """Plasmatti's name of a wavelength ("Ca 317.933 axial") from the way another software writes it, or None.
     Only a known element with a wavelength between 160 and 900 nm is taken; a view that is not written is "unknown"."""
     m = VENDOR_LINE_RE.match(str(text or ''))
     if not m:
@@ -76,7 +76,7 @@ ATOMIC_WEIGHTS = {
     'Re': 186.21, 'Os': 190.23, 'Ir': 192.22, 'Pt': 195.08, 'Au': 196.97, 'Hg': 200.59, 'Tl': 204.38, 'Pb': 207.2,
     'Bi': 208.98, 'Th': 232.04, 'Pa': 231.04, 'U': 238.03,
 }
-# An amount of substance per litre, as mmol/L per unit (mg/L = mmol/L x g/mol). "Um" is how some software writes µM.
+# An amount of substance per liter, as mmol/L per unit (mg/L = mmol/L x g/mol). "Um" is how some software writes µM.
 VENDOR_MOLAR_UNITS = {'nmol/l': 1e-6, 'nm': 1e-6, 'µmol/l': 1e-3, 'umol/l': 1e-3, 'µm': 1e-3, 'um': 1e-3,
                       'mmol/l': 1.0, 'mm': 1.0, 'mol/l': 1e3, 'm': 1e3}
 
@@ -87,7 +87,7 @@ def _unit_tokens(text):
 
 
 def vendor_molar_unit(text):
-    """The unit, when the text gives an amount of substance per litre (µM, mmol/L), or None."""
+    """The unit, when the text gives an amount of substance per liter (µM, mmol/L), or None."""
     t = _unit_tokens(text)
     for unit in sorted(VENDOR_MOLAR_UNITS, key=len, reverse=True):
         if re.search(r'(?<![a-zµ/])' + re.escape(unit) + r'(?![a-z0-9/])', t):
@@ -135,7 +135,7 @@ def _vendor_unit_factor_solution(text, element=None):
 
 
 def vendor_unit_known(text):
-    """True when the text names a unit Plasmatti can convert (a mass or an amount of substance per litre)."""
+    """True when the text names a unit Plasmatti can convert (a mass or an amount of substance per liter)."""
     return vendor_unit_factor(text) is not None or vendor_molar_unit(text) is not None
 
 
@@ -204,7 +204,7 @@ def read_spreadsheet_ml(path):
 
 
 def numbered_channel(channel, number):
-    """The name of the second, third and later measurement of the same emission line: "Fe 239.563 axial (line 2)"."""
+    """The name of the second, third and later measurement of the same wavelength: "Fe 239.563 axial (line 2)"."""
     return channel if number == 1 else f'{channel} (line {number})'
 
 
@@ -213,7 +213,7 @@ def repeated_lines_note(twins):
     several = {c: v for c, v in twins.items() if len(v) > 1}
     parts = [f'{c} ({len(v)} times' + (', with the internal standards ' + ' and '.join(v) if len(set(v)) > 1 and all(v) else '')
              + ')' for c, v in sorted(several.items())]
-    return ('These emission lines are measured more than once in every solution (for example in two views or with two internal '
+    return ('These wavelengths are measured more than once in every solution (for example in two views or with two internal '
             'standards). Plasmatti keeps each of them as a line of its own and numbers them in the order of the file: '
             + ', '.join(parts) + '.')
 
@@ -372,7 +372,7 @@ def _vendor_header_key(text):
 
 
 def detect_vendor_profile(rows):
-    """A profile for a table whose layout Plasmatti recognises, or None (the user then describes it once)."""
+    """A profile for a table whose layout Plasmatti recognizes, or None (the user then describes it once)."""
     for r, row in enumerate(rows[:12]):
         texts = [_cell_text(c) for c in row]
         if QTEGRA_QUANTITIES['mean'] in texts:
@@ -474,7 +474,7 @@ def _vendor_solutions_wide(rows, profile, decimal, problems):
         if factors[c] is not None and not solid and not vendor_unit_factor(unit or profile.get('default_unit') or cell):
             converted.add(element)
     if not columns.get('mean'):
-        raise ValueError('No column of mean concentrations was found for any emission line.')
+        raise ValueError('No column with the average concentrations was found.')
     for field_ in ('mean', 'sd', 'nominal', 'rep'):
         for c, channel in columns.get(field_, {}).items():
             if factors.get(c) is None:
@@ -602,7 +602,7 @@ def _vendor_solutions_long(rows, profile, decimal, problems):
         if channel is not None and view and channel.endswith(' unknown'):
             channel = channel[:-len('unknown')] + view.group(0).lower()
         if channel is None:
-            problems.append(f'Row {r + 1}: "{line_text}" is not recognised as an emission line; the row is not used.')
+            problems.append(f'Row {r + 1}: "{line_text}" is not a wavelength that Plasmatti knows, so the row is not used.')
             continue
         unit = _cell_text(get(row, 'unit')) or unit_text
         replicate = _cell_text(get(row, 'replicate'))
@@ -765,7 +765,7 @@ NAME_REPLICATE_RE = re.compile(r'^(.*\S)\s+-\s+(\d{1,2})$')
 def _join_name_replicates(solutions, problems):
     """Some software (Teledyne Leeman Prodigy) writes each replicate as its own solution: "DRIFT-1 - 1",
     "DRIFT-1 - 2", "DRIFT-1 - 3". Rows that follow each other with the same name, numbered 1, 2, 3 and so on and with
-    the same emission lines, are joined into one measurement whose replicates are these values. Anything else
+    the same wavelengths, are joined into one measurement whose replicates are these values. Anything else
     stays as it is."""
     items = list(solutions.values())
     out, i, joined = [], 0, 0
@@ -807,7 +807,7 @@ def _join_name_replicates(solutions, problems):
 def parse_vendor_table(path, profile=None, unit=None):
     """Readings from another instrument's export. Returns (Imported, standards): standards is {sequence: {element:
     nominal mg/L}} when the export gives the standards' concentrations (the repeats of a standard with the same
-    name get the same values). Raises VendorLayoutUnknown when the layout is not recognised and no profile is given.
+    name get the same values). Raises VendorLayoutUnknown when the layout is not recognized and no profile is given.
 
     unit: the unit of the concentrations as given by the user. It is used only when the export gives no unit at all;
     without it, such an export raises VendorUnitMissing, and the user is asked."""
@@ -1029,21 +1029,18 @@ def _to_measured_solution(solutions, problems):
 
 
 class VendorLayoutUnknown(ValueError):
-    """The export's layout is not recognised: the user describes it once in the column dialog."""
+    """The export's layout is not recognized: the user describes it once in the column dialog."""
     def __init__(self, path, rows):
-        super().__init__(f'{Path(path).name}: the layout of this export is not recognised. Describe its columns once, and '
+        super().__init__(f'{Path(path).name}: the layout of this export is not recognized. Describe its columns once, and '
                          'Plasmatti will remember them for the next file from the same instrument.')
         self.path, self.rows = str(path), rows
 
 
 # The units the user can choose when an export gives none: (unit, explanation in the window).
-UNITS_TO_CHOOSE = [('mg/L', 'the same as ppm in a dilute solution in water'),
-                   ('µg/L', 'the same as ppb in a dilute solution in water'),
-                   ('ng/L', ''),
-                   ('µmol/L', 'the same as µM'),
-                   ('mmol/L', 'the same as mM'),
-                   ('wt%', 'in the solid sample; the instrument was calibrated with solid reference materials'),
-                   ('mg/kg', 'in the solid sample; the instrument was calibrated with solid reference materials')]
+UNITS_TO_CHOOSE = [('mg/L', 'same as ppm in water'), ('µg/L', 'same as ppb in water'), ('ng/L', 'same as ppt in water'),
+                   ('µmol/L', 'same as µM'), ('mmol/L', 'same as mM'),
+                   ('wt%', '% in the solid sample, only if the instrument was calibrated with solid standards'),
+                   ('mg/kg', 'in the solid sample, only if the instrument was calibrated with solid standards')]
 
 
 class VendorUnitMissing(ValueError):
@@ -1063,7 +1060,7 @@ def _only_zero_concentrations(path, profile):
 
 
 def _vendor_import(path, profile, details, unit=None):
-    """Reads another instrument's export with the given profile, or a recognised layout, or a saved profile that
+    """Reads another instrument's export with the given profile, or a recognized layout, or a saved profile that
     fits. The standards' nominal concentrations and the profile used go to details (then to the project)."""
     if profile is None and not icp_expert.is_worksheet(path):
         rows = read_vendor_table(path)

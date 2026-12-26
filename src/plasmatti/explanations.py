@@ -10,6 +10,7 @@ from statistics import stdev
 import math
 
 from . import core
+from . import wording
 from . import spectra
 
 
@@ -162,12 +163,12 @@ def _rules_text(w, project, solid, dry, unit):
         w("  Replicates: Dixon's Q test at 95 % on the most extreme replicate (the smallest or the largest):")
         w('             Q = |suspect - nearest replicate| / (largest - smallest); the suspect is removed only if')
         w('             Q > Q_crit (3 replicates 0.970, 4: 0.829, 5: 0.710, 6: 0.625, 7: 0.568). One test only.')
-        w('             Used only when the result without removal is above the limit; otherwise all replicates are kept.')
+        w('             With a limit, the test is used only for results at or above it.')
     elif rule == 'grubbs':
         w("  Replicates: Grubbs' test at 95 % (two-sided) on the replicate farthest from the mean:")
         w('             G = |suspect - x̄| / s; the suspect is removed only if G > G_crit')
         w('             (4 replicates 1.481, 5: 1.715, 6: 1.887, 7: 2.020, 8: 2.127, 10: 2.290). One test only.')
-        w('             Used only when the result without removal is above the limit; otherwise all replicates are kept.')
+        w('             With a limit, the test is used only for results at or above it.')
     w('             If nothing is removed, the instrument\'s own mean and SD are used (they have more digits')
     w('             than the exported replicates); otherwise x̄ and s are recalculated from the kept replicates.')
     if model == 'instrument':
@@ -201,7 +202,7 @@ def _rules_text(w, project, solid, dry, unit):
         w('             wavelength with the smallest average error is used, among those with all the calibration')
         w('             standards of the element (and with a limit, when any has one). A wavelength without a value for more')
         w('             than half of the samples (saturated in them) is not used when another one has values.')
-        w('             An element without calibration standards in the file is chosen with the check standards:')
+        w('             An element without calibration standards in the file is chosen with the standards measured with the samples:')
     w(f'  {"Check standards:  " if st.channel_score == "calibration" else "Wavelength choice:"} score = mean of {expr} over the low and the high standard, before and after')
     w(f'             the samples ({unit_s}; smaller is better). The best preference-1 wavelength is kept unless its')
     w(f'             score is more than {_n(100 * st.relative_preference_tolerance)} % worse than the best preference-2 wavelength.')
@@ -365,7 +366,7 @@ def calculation_model(project, analysis):
                     w(f'  {_n(lvl)} mg/L {label}: measurement {seq}: S = {_n(value)}')
         for c in getattr(analysis, 'standard_checks', None) or []:
             if c['element'] == element:
-                el['standard_checks'].append(core.standard_check_text(c))
+                el['standard_checks'].append(f'A standard was more than {100 * core.STANDARD_CHECK_TOLERANCE:.0f} % wrong. ' + wording.standard_check_sentence(c))
                 w('  Standard check: ' + core.standard_check_text(c))
         sb = sorted(a.sequence for a in project.assignments.values() if a.role in ('Sample blank', 'Both blanks'))
         if sb:
@@ -393,7 +394,21 @@ def calculation_model(project, analysis):
 
 
 def _choice_sentence(project, analysis, channels, chosen):
-    """Why this wavelength was used (the same rule as plasmati_core.choose_channels)."""
+    """'Ca 317.933 axial is used. It has the smallest error.' The rule is worked out again here; a difference is a CHECK."""
+    test = _choice_check(project, analysis, channels, chosen)
+    if 'CHECK' in test or not chosen:
+        return test
+    why = wording.why_wavelength(project, analysis, core.split_channel(chosen)[0], chosen)
+    text = {'Smallest error': 'It has the smallest error', 'Chosen by hand': 'It was chosen by hand',
+            'The only wavelength': 'It is the only wavelength of this element',
+            'Smallest error of the wavelengths that can be used': 'It has the smallest error of the wavelengths that can be used'}.get(why)
+    if text is None:
+        text = 'It is your' + why[4:] if why.startswith('Your') else why
+    return f'{chosen} is used. {text}.'
+
+
+def _choice_check(project, analysis, channels, chosen):
+    """The choice worked out again with the numbers (the same rule as core.choose_channels)."""
     sc = analysis.channel_scores
     tol = project.settings.relative_preference_tolerance
     u = ' %' if project.settings.channel_score != 'mg_l' else ''
@@ -451,7 +466,7 @@ def _calibration_sentence(project, analysis, channels, chosen):
     better = [c for c in channels if c in cal and c not in pool and cal[c]['score'] < full[chosen]]
     if better:
         text += ('. Not compared: ' + ', '.join(better) + ' (without all the calibration standards, without a value for '
-                 'more than half of the samples, without a limit, or without usable check standards for the correction)')
+                 'more than half of the samples, without a limit, or without usable standards measured with the samples)')
     return text
 
 
@@ -492,9 +507,12 @@ def _explain_result(w, check, flag, project, analysis, ctx, r, cfg, solid, dry, 
         if by_hand_ids:
             removed_idx = [i - 1 for i in by_hand_ids]
             why = by_hand.get('reason', '')
-            w(f'    Excluded by the analyst: replicate {", ".join(map(str, by_hand_ids))}'
+            w(f'    Removed by hand: replicate {", ".join(map(str, by_hand_ids))}'
               + (f' ({why})' if why else '') + f'; {test_name} is not used for this result.')
-            rec['test'] = 'excluded by the analyst'
+            rec['test'] = 'by hand'
+        elif by_hand:
+            w(f'    All replicates used, chosen by hand ({by_hand.get("reason", "")}); {test_name} is not used for this result.')
+            rec['test'] = 'by hand'
         elif not st.auto_filter:
             w('    Replicate removal is switched off: all replicates kept.')
         elif len(values) < 4:
@@ -523,9 +541,6 @@ def _explain_result(w, check, flag, project, analysis, ctx, r, cfg, solid, dry, 
                 rec['test'] = f'{letter} {q:.3f} ' + ('≤' if idx is None else '>') + f' {crit:.3f}'
                 if idx is None:
                     w(f'    {letter} = {q:.3f} ≤ {letter}_crit {crit:.3f} ({len(values)} replicates): no outlier, all replicates kept.')
-                elif any(n.startswith('No limit for this wavelength:') and 'not applied' in n for n in r.notes):
-                    rec['test'] += ' (no limit)'
-                    w(f'    {letter} = {q:.3f} > {letter}_crit {crit:.3f}, but this wavelength has no limit, so the test is not applied: all replicates kept.')
                 elif any(n.startswith('Below the limit:') and 'not applied' in n for n in r.notes):
                     rec['test'] += ' (below limit)'
                     w(f'    {letter} = {q:.3f} > {letter}_crit {crit:.3f}, but the result without removal is below the limit: all replicates kept.')
@@ -596,7 +611,7 @@ def _explain_result(w, check, flag, project, analysis, ctx, r, cfg, solid, dry, 
     else:
         try:
             b0, b1 = core._bracket_samples(project.assignments, r.sequence, ('Sample blank', 'Both blanks'),
-                                           one_side=bool((project.source_comparison or {}).get('export_profile')))
+                                           one_side=True)
             B0, B1 = book[(b0, r.channel)].raw_mean, book[(b1, r.channel)].raw_mean
         except (KeyError, ValueError) as exc:
             rec['stop'] = str(exc)
@@ -673,7 +688,7 @@ def _explain_result(w, check, flag, project, analysis, ctx, r, cfg, solid, dry, 
             if model == 'single_standard':
                 if override in ('low', 'high'):
                     level = low if override == 'low' else high
-                    w(f'  The analyst chose the {override} standard.')
+                    w(f'  The {override} standard was chosen by hand.')
                 else:
                     level = low if xbar <= T else high
                     w(f'  Raw mean x̄ = {_n(xbar)} ' + ('≤' if xbar <= T else '>') + f' T = {_n(T)}  ->  the {"low" if level == low else "high"} standard is used.')
@@ -683,14 +698,14 @@ def _explain_result(w, check, flag, project, analysis, ctx, r, cfg, solid, dry, 
                 check(f'{r.element} {r.report_name} C_low', c_low, r.low_candidate_mg_l)
                 check(f'{r.element} {r.report_name} C_high', c_high, r.high_candidate_mg_l)
                 if r.category == 'blocked':
-                    rec['stop'] = 'Analyst must choose the low or the high standard'
+                    rec['stop'] = 'Choose the low or the high standard in Step 5'
                     w('  Both or neither fit: NOT CALCULATED until the analyst chooses the low or the high standard on the Results page.')
                     w('')
                     return
                 lo_ok, hi_ok = c_low <= T, c_high > T
                 if override in ('low', 'high'):
                     level = low if override == 'low' else high
-                    w(f'  The analyst chose the {override} standard.')
+                    w(f'  The {override} standard was chosen by hand.')
                 elif lo_ok != hi_ok:
                     level = low if lo_ok else high
                 else:

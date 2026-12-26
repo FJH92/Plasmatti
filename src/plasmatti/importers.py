@@ -28,7 +28,7 @@ def load_files(paths: Sequence[str], autosampler_path: Optional[str] = None, det
                session=None, names=None, profile=None, unit=None) -> Tuple[List[core.Reading], List[str]]:
     """session: the day to read from an instrument database (results.mdb), as its key.
     names: sample names the analyst edited for a database import, {measurement: name}.
-    profile: how to read the export of another instrument (see parse_vendor_table), when it is not recognised.
+    profile: how to read the export of another instrument (see parse_vendor_table), when it is not recognized.
     unit: the unit of the concentrations, for an export of another instrument that gives none (for example 'mg/L')."""
     return load_run_files(paths, autosampler_path=autosampler_path, details=details, session=session, names=names,
                           profile=profile, unit=unit)
@@ -66,7 +66,7 @@ def number(value, *, decimal='auto'):
                       thousands groups (``11,786.66``). Used for PerkinElmer
                       CSV/PDF/XLS exports and Plasmatti's own CSV formats.
     decimal='comma' : ``,`` is the decimal mark; dots must be thousands groups.
-    decimal='auto'  : legacy convenience for typed/labelled values. A value
+    decimal='auto'  : legacy convenience for typed/labeled values. A value
                       with both marks is unambiguous; a comma-only value is a
                       decimal comma UNLESS it is a valid thousands grouping
                       such as ``1,234`` -- that is refused as ambiguous.
@@ -117,6 +117,26 @@ def number(value, *, decimal='auto'):
     return result
 
 
+_COMMA_DECIMAL = re.compile(r'^[+\-]?(?:0?,\d+|0,\d+|\d+,(?:\d{1,2}|\d{4,}))$')      # 0,5046 and 12,5 (never thousands)
+_POINT_DECIMAL = re.compile(r'^[+\-]?(?:\d*\.\d+|\d{1,3}(?:,\d{3})+\.\d+)$')          # 0.5046 and 1,000.5
+_BOTH_COMMA = re.compile(r'^[+\-]?\d{1,3}(?:\.\d{3})+,\d+$')                          # 1.000,5
+_UNCLEAR = re.compile(r'^[+\-]?[1-9]\d{0,2},\d{3}$')                                   # 1,000
+
+
+def decimal_mark(texts):
+    """How the numbers of a table are written: ('comma', ''), ('dot', ''), or ('auto', text) with a number that can mean
+    two things, such as 1,000, when no other number shows it."""
+    texts = [re.sub(r"[\s'\u2019]", '', t) for t in texts]
+    comma = any(_COMMA_DECIMAL.match(t) or _BOTH_COMMA.match(t) for t in texts)
+    point = any(_POINT_DECIMAL.match(t) for t in texts)
+    unclear = next((t for t in texts if _UNCLEAR.match(t)), '')
+    if comma and not point:
+        return 'comma', ''
+    if point and not comma:
+        return 'dot', ''
+    return 'auto', unclear
+
+
 def optional_number(value, *, decimal='auto'):
     """The number in `value`, or None when it is empty or not a number."""
     if value is None or str(value).strip() == '':
@@ -153,7 +173,7 @@ def canonical_channel(value, *, allow_unknown=True):
 
 
 def normalized_name(value):
-    """A name with Unicode normalised, spaces collapsed and case folded, for comparing names."""
+    """A name with Unicode normalized, spaces collapsed and case folded, for comparing names."""
     return re.sub(r'\s+', ' ', unicodedata.normalize('NFKC', str(value))).strip().casefold()
 
 
@@ -420,7 +440,7 @@ def parse_perkinelmer_replicate_pdf(path, precision=None):
                         raise ValueError(
                             f'The PDF has sequence number {current_sample[0]} twice for different samples ("{known.sample_id}" '
                             f'at position {known.position} and "{current_sample[2]}" at position {current_sample[1]}), so its '
-                            'measurements cannot be told apart. Import the instrument database or the CSV export of this '
+                            'measurements cannot be told apart. Import the instrument file or the CSV export of this '
                             'day instead.')
                     if key not in measurements:
                         measurements[key] = core.Reading(
@@ -478,16 +498,13 @@ def parse_perkinelmer_replicate_pdf(path, precision=None):
                 elif PDF_ERROR_RE.search(stripped):
                     current.instrument_error = 'Instrument error: ' + re.sub(r'\s+', ' ', stripped)
             if page_idx == 0 and not saw_header:
-                raise ValueError('This PDF is not a supported PerkinElmer replicate report (older reports with channel names '
-                                 'that lack the axial/radial view, or truncated names such as "Ca 317.933 r", are not read).')
+                raise ValueError(PDF_HELP)
     finally:
         doc.close()
     if not measurements or rows_with_values == 0:
         if measurements:
-            raise ValueError('This report has no concentration (mg/L) values, only intensities, so nothing can be '
-                             'calculated. Re-export it after the calibration (a method without a calibration cannot be reported).')
-        raise ValueError('No numerical replicates were extracted. Use a native-text PerkinElmer report '
-                         '(a scanned image or a report in an older layout without axial/radial views is not supported).')
+            raise ValueError('This PDF contains no concentrations, only intensities. Export the report again after the calibration.')
+        raise ValueError(PDF_HELP)
     for item in measurements.values():
         if not calib_first:
             item.calibration_mean = None   # column order not established: no guess
@@ -799,22 +816,24 @@ def load_run_files(paths, *, prefer='auto', autosampler_path=None, details=None,
     measurement_files = [p for p in files if p not in sidecars]
     databases = [p for p in measurement_files if winlab_db.is_instrument_database(p)]
     if len(databases) > 1:
-        raise ValueError('Choose one instrument database (results.mdb), not several.')
+        raise ValueError('Choose one instrument file.')
     if databases:
         measurement_files = databases                       # the database replaces the exported files
     worksheets = [p for p in measurement_files if icp_expert.is_worksheet(p)]
     if len(worksheets) > 1:
-        raise ValueError('Choose one ICP Expert worksheet (.esws), not several.')
+        raise ValueError('Choose one instrument file.')
     if worksheets:
         measurement_files = worksheets                      # the instrument's own file replaces its exports
     csvs = [p for p in measurement_files if Path(p).suffix.lower() in ('.csv', '.txt')]
-    pdfs = []
+    pdfs, pdf_problems = [], []
     for p in measurement_files:
         if Path(p).suffix.lower() != '.pdf':
             continue
         kind = classify_pdf(p)
         if kind == 'replicate' or (kind == 'unknown' and re.search(r'replicat|\brep\b', Path(p).stem, re.I)):
             pdfs.append(p)
+        else:
+            pdf_problems.append(PDF_HELP)
     summaries = [p for p in measurement_files if Path(p).suffix.lower() in ('.xls', '.xlsx') and re.search(r'avg.*std|average.*std', Path(p).name, re.I)]
     averages = [p for p in measurement_files if Path(p).suffix.lower() in ('.xls', '.xlsx') and p not in summaries and re.search(r'\bavg\b|cross.?table', Path(p).name, re.I)]
     spreadsheet_problems, vendors = [], []
@@ -829,10 +848,11 @@ def load_run_files(paths, *, prefer='auto', autosampler_path=None, details=None,
             elif kind == 'average':
                 averages.append(p)
             elif kind == 'edited':
-                spreadsheet_problems.append(f'{Path(p).name}: this workbook holds corrected or edited results, not instrument readings.')
+                spreadsheet_problems.append('The file contains results that were already corrected or changed. Plasmatti needs the '
+                                            'measurements of the instrument.')
             else:
                 vendors.append(p)              # perhaps the export of another instrument (read below)
-    errors = list(spreadsheet_problems)
+    errors = pdf_problems + spreadsheet_problems
     imported = None
     primary = None
     name_notes = []
@@ -850,7 +870,7 @@ def load_run_files(paths, *, prefer='auto', autosampler_path=None, details=None,
                     if session is None:
                         days = winlab_db.instrument_sessions(path)
                         if len(days) != 1:
-                            raise ValueError('The instrument database holds more than one day. Choose the day to import (on the command line: --day).')
+                            raise ValueError('This file contains several sessions. Choose one (on the command line: --day).')
                         session = days[0]['key']
                     got = winlab_db.read_instrument_session(path, session)
                     name_notes = winlab_db.apply_name_edits(got.readings, names)
@@ -888,18 +908,18 @@ def load_run_files(paths, *, prefer='auto', autosampler_path=None, details=None,
                 unknown_layout = unknown_layout or exc
                 errors.append(str(exc))
             except Exception as exc:
-                errors.append(f'{Path(path).name}: {exc}')
+                errors.append(str(exc) if len(measurement_files) == 1 else f'{Path(path).name}: {exc}')
         if len(successful) > 1:
             unique = {core.checksum(p) for p, g in successful}
             if len(unique) > 1:
-                raise ValueError(f'Multiple {kind} sources found. Select one run/source explicitly: ' + ', '.join(Path(p).name for p, g in successful))
+                raise ValueError('These files contain different measurements: ' + ', '.join(Path(p).name for p, g in successful) + '. Choose the file of one session.')
         if successful:
             primary, imported = successful[0]
             break
     if imported is None:
         if unknown_layout is not None:
             raise unknown_layout               # the program window then asks the user for the columns or the unit
-        raise ValueError('No readable measurement file.\n' + '\n'.join(errors[:12]))
+        raise ValueError('\n'.join(dict.fromkeys(errors[:12])) or 'The file contains no measurements that Plasmatti can read.')
     notes = [f'Primary source: {Path(primary).name} [{imported.source_format}]'
              + (f', day "{imported.session["name"]}"' if getattr(imported, 'session', None) else '') + '.'] + imported.warnings
     if (primary in summaries or primary in averages) and not any(
@@ -1019,6 +1039,10 @@ def load_run_files(paths, *, prefer='auto', autosampler_path=None, details=None,
     return records, notes
 
 
+PDF_HELP = ('Plasmatti can read a PDF only if it is a PerkinElmer replicate report and its text can be selected. Export a CSV or Excel '
+            'file from the instrument software instead.')
+
+
 def check_sample_names(records, has_map):
     """Refuse a run whose samples cannot be named. An autosampler file is optional only
     when the measurement files carry the sample labels themselves."""
@@ -1028,9 +1052,9 @@ def check_sample_names(records, has_map):
     total = len({r.sequence for r in records})
     if has_map:
         if not any(r.mapped_sample_id for r in records):
-            raise ValueError('No autosampler position matches the measurements. Choose the autosampler file of this run.')
+            raise ValueError('The tray positions in the autosampler file and in the measurement file are different. Add the autosampler file of this session.')
     elif total and len(placeholders) > 0.5 * total:
-        raise ValueError('These measurement files do not contain sample names. Choose the autosampler file of this run.')
+        raise ValueError('The file contains no sample names. Add the autosampler file of this session in box 2.')
 
 
 def _name_is(path, pattern):
@@ -1089,7 +1113,7 @@ def discover_run_files(chosen):
 
 def apply_method_source(project, library=None):
     """Set preference order and limits for the measured lines: from the user's limit table (default) or from the run's
-    own method table recognised from the file names and lines. The built-in table holds example values of one
+    own method table recognized from the file names and lines. The built-in table holds example values of one
     instrument, so it is used only for the demos; another run without a table of the user gets no limits.
     `library` replaces the library file, for a table that is used for this run only."""
     lib = library if library is not None else methods.load_library()

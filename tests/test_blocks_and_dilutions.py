@@ -66,8 +66,8 @@ class Blocks(unittest.TestCase):
         a = self.assignments(['Sample blank', 'Sample', 'Sample blank', 'Sample blank', 'Sample', 'Sample blank'])
         text = P._blocks_question(type('Project', (), {'assignments': a})(), P.sample_blocks(a))
         self.assertTrue(text.startswith('Were the samples measured in 2 blocks?'))
-        self.assertIn('Block 1: m2 (sample blanks: "m1" (measurement 1, position 1) and "m3" (measurement 3, position 3))', text)
-        self.assertIn('Block 2: m5 (sample blanks: "m4" (measurement 4, position 4) and "m6" (measurement 6, position 6))', text)
+        self.assertIn('Block 1: m1 (measurement 1), m2 (1 sample), m3 (measurement 3)', text)
+        self.assertIn('Block 2: m4 (measurement 4), m5 (1 sample), m6 (measurement 6)', text)
 
     def test_a_rinse_inside_a_block_does_not_split_it(self):
         a = self.assignments(['Sample blank', 'Sample', 'Ignore', 'Sample', 'Sample blank'])
@@ -166,7 +166,7 @@ class DilutionChoice(unittest.TestCase):
         self.assertEqual(order, [(1, 'Soil 4'), (2, 'Soil 4 100x'), (3, 'Soil 5')])
         stars = {(name, el) for (_, name), row in rows.items() for el, r in row.items() if '\u2605' in P.mark_symbols(r)}
         self.assertEqual(stars, {('Soil 4', 'Ca'), ('Soil 4 100x', 'K')})
-        self.assertIn('not checked with another dilution: Soil 4 (Ca, K)', ' '.join(P.dilution_lines(an)))
+        self.assertIn('could not be compared with another dilution: Soil 4 (Ca, K)', ' '.join(P.dilution_lines(an)))
 
     def test_same_name_measured_twice_is_not_a_dilution_pair(self):
         rs = [result(1, 'Soil 4', 'Ca', 10.0, 1), result(2, 'Soil 4', 'Ca', 11.0, 1)]

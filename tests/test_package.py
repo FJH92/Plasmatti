@@ -14,15 +14,32 @@ P, COMMAND, COMMAND_ENV = load()
 class DataFiles(unittest.TestCase):
     def test_every_data_file_is_there(self):
         names = set(P.data_names())
-        for name in ('method_library.json', 'plasmatti_logo.png', 'demo/Demo session replicates as csv.csv',
-                     'demo_solid/Dissolution file.csv', 'demo_vendor/ABOUT_DEMO.txt'):
+        for name in ('method_library.json', 'plasmatti_logo.png', 'demo/Water samples.csv', 'demo/ABOUT_DEMO.txt',
+                     'demo_solid/Digested samples.csv', 'demo_solid/Dissolution file.csv', 'demo_solid/ABOUT_DEMO.txt'):
             self.assertIn(name, names)
         self.assertNotIn('plasmatti.ico', names)        # made from the logo when the program is built
         self.assertTrue(P.data_file('plasmatti_logo.png').startswith(b'\x89PNG'))
 
     def test_demo_is_written_out(self):
-        folder = P.extract_demo('vendor')
+        folder = P.extract_demo('solid')
         self.assertTrue((folder / 'ABOUT_DEMO.txt').is_file())
+
+    def test_the_folder_sample_data_holds_the_same_demos(self):
+        for kind, folder in (('demo', 'Demo session (liquid)'), ('demo_solid', 'Demo session (solid)')):
+            inside = ROOT / 'src' / 'plasmatti' / 'data' / kind
+            outside = ROOT / 'sample_data' / folder
+            self.assertEqual({p.name: p.read_bytes() for p in inside.iterdir()}, {p.name: p.read_bytes() for p in outside.iterdir()})
+
+    def test_the_tool_writes_the_solid_demo_again(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('make_solid_demo', ROOT / 'tools' / 'make_solid_demo.py')
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        with tempfile.TemporaryDirectory() as tmp:
+            wanted, tool.OUT = tool.OUT, Path(tmp)
+            tool.main()
+            for name in ('Digested samples.csv', 'Dissolution file.csv'):
+                self.assertEqual((Path(tmp) / name).read_bytes(), (wanted / name).read_bytes())
 
 
 class Version(unittest.TestCase):

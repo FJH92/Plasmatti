@@ -33,6 +33,9 @@ def calculated(path, limit=None):
     P.identify(project)
     if len(P.sample_blocks(project.assignments)) > 1:
         P.acknowledge_blocks(project, P.blocks_token(project))
+    for item in P.inspect_run(project)['issues']:
+        if item['kind'] == 'design':
+            P.acknowledge_design(project, item['key'], item['token'])
     project.settings.sample_type = 'Liquid'
     project.settings.sample_type_source = 'test'
     for cfg in project.channels.values():
@@ -79,15 +82,15 @@ class LimitAfterAWindowChange(unittest.TestCase):                        # V4
         self.assertTrue(on and all('LIMIT_WINDOW' in r.marks for r in on))
         self.assertFalse(any('LIMIT_WINDOW' in r.marks for r in off))
         self.assertTrue(any('Confirm that the limit still applies' in n for n in on[0].notes))
-        self.assertIn('confirm it for the new window', P._remarks(on[:1]))
+        self.assertIn('Check the limit', P._remarks(on[:1]))
 
 
 class ReportCells(unittest.TestCase):
-    def report(self, project, analysis, colour=False):
+    def report(self, project, analysis, color=False):
         from openpyxl import load_workbook
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'report.xlsx'
-            P.write_researcher_workbook(project, analysis, path, colour=colour)
+            P.write_researcher_workbook(project, analysis, path, color=color)
             ws = load_workbook(path).active
             return [[c.value for c in r] for r in ws.iter_rows()], ws
 
@@ -95,14 +98,14 @@ class ReportCells(unittest.TestCase):
         project = P.load_demo(prepared=True)
         analysis = P.analyze_identified(project)
         cells, _ = self.report(project, analysis)
-        self.assertIn('DEMO: invented data, not real measurements.', [v for r in cells for v in r])
+        self.assertIn('Demo. The data are invented, they are not real measurements.', [v for r in cells for v in r])
 
     def test_review_only_is_written_in_the_report(self):                 # V8
         project = P.load_demo(prepared=True)
         analysis = P.analyze_identified(project)
         project.automatic_run = {'last_check': {'review_only': True}}
         cells, _ = self.report(project, analysis)
-        self.assertTrue(any(isinstance(v, str) and v.startswith('FOR REVIEW ONLY') for r in cells for v in r))
+        self.assertTrue(any(isinstance(v, str) and v.startswith('For review only.') for r in cells for v in r))
 
     def test_marks_are_kept_in_the_plain_report(self):                   # V8
         project = P.load_demo(prepared=True)
@@ -114,8 +117,7 @@ class ReportCells(unittest.TestCase):
         texts = [c.value for row_ in ws.iter_rows() for c in row_ if isinstance(c.value, str)]
         symbol = P.mark_symbols(r).strip()[0]
         self.assertTrue(any(symbol in f for f in formats) or any(symbol in t for t in texts))
-        self.assertTrue(any(t.startswith(symbol + ' after a value') or (' ' + symbol + ' after') in t
-                            or symbol + ' after a value' in t for t in texts))
+        self.assertTrue(any(t.startswith((symbol + ' This result', symbol + ' A standard', symbol + ' Plasmatti')) for t in texts))
 
     def test_a_result_below_its_own_limit_stays_censored(self):          # F1
         project = P.load_demo(prepared=True)
@@ -153,11 +155,11 @@ class SolidCalibratedLimitRow(unittest.TestCase):
         ch = analysis.selected_channels[el]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'report.xlsx'
-            P.write_researcher_workbook(project, analysis, path, colour=False)
+            P.write_researcher_workbook(project, analysis, path, color=False)
             ws = load_workbook(path).active
             rows = [[c.value for c in r] for r in ws.iter_rows()]
         col = rows[0].index(el)
-        limit_row = next(r for r in rows if isinstance(r[1], str) and r[1].endswith(' :'))
+        limit_row = next(r for r in rows if isinstance(r[1], str) and r[1] in ('LOQ', 'LOD', 'Limit'))
         self.assertEqual(limit_row[col], project.channels[ch].dl_mg_kg)
 
 
@@ -179,7 +181,7 @@ class NoRsdRule(unittest.TestCase):
             P.save_project(project, path)
             again = P.load_project(path)
         self.assertEqual(again.settings.replicate_rule, 'grubbs')
-        self.assertTrue(any('RSD rule' in n for n in again.migration_notes))
+        self.assertTrue(any('another rule for outlying replicates' in n for n in again.migration_notes))
         analysis = P.analyze_identified(again)
         self.assertFalse(any('HIGH_RSD' in r.flags for r in analysis.results))
         self.assertNotIn('lab_rsd', P.REPLICATE_RULES)

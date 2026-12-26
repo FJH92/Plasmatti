@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import copy
+import html
 import re
 
 from PySide6.QtCore import QLocale
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import QHeaderView
 from PySide6.QtWidgets import QInputDialog
 from PySide6.QtWidgets import QLabel
 from PySide6.QtWidgets import QLineEdit
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QListWidget
 from PySide6.QtWidgets import QListWidgetItem
 from PySide6.QtWidgets import QMessageBox
@@ -41,6 +43,7 @@ from PySide6.QtWidgets import QWidget
 
 from .. import core
 from .. import vendor_exports
+from .. import wording
 from .. import methods
 from .. import winlab_db
 from .. import importers
@@ -242,8 +245,23 @@ def card(title, subtitle=''):
     return frame, v
 
 
+class HintList(QListWidget):
+    """A list that shows a gray hint while it is empty."""
+    def __init__(self, hint, parent=None):
+        super().__init__(parent)
+        self.hint = hint
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.count() == 0:
+            painter = QPainter(self.viewport())
+            painter.setPen(QColor('#94A3B8'))
+            painter.drawText(self.viewport().rect().adjusted(5, 2, -5, -2), Qt.AlignTop | Qt.AlignLeft, self.hint)
+            painter.end()
+
+
 def banner(text='', tone='info'):
-    """A coloured message line; `tone` is info, ok, warn or bad."""
+    """A colored message line; `tone` is info, ok, warn or bad."""
     label = QLabel(text)
     label.setWordWrap(True)
     label.setTextFormat(Qt.PlainText)
@@ -252,21 +270,31 @@ def banner(text='', tone='info'):
 
 
 def set_tone(label, tone):
-    """Set the colour of a message line: info, ok, warn or bad."""
-    colours = {'info': ('#EEF4FB', '#1E3A5F'), 'ok': ('#ECF8F0', '#14532D'),
+    """Set the color of a message line: info, ok, warn or bad."""
+    colors = {'info': ('#EEF4FB', '#1E3A5F'), 'ok': ('#ECF8F0', '#14532D'),
                'warn': ('#FFF4E5', '#7C2D12'), 'bad': ('#FDECEC', '#7F1D1D')}
-    bg, fg = colours.get(tone, colours['info'])
+    bg, fg = colors.get(tone, colors['info'])
     label.setStyleSheet(f'background:{bg}; color:{fg}; padding:8px 10px; border-radius:5px; font-weight:600;')
 
 
-def question_text(text):
-    """Rich text for a full question: bold headline, then every line of the explanation."""
+def question_text(text, table=None):
+    """Rich text for a full question: bold headline, then every line of the explanation. `table` (rows of cells, the first
+    one with the headings) stands in place of the lines that start with "Block"."""
     import html
     head, _, rest = str(text).strip().partition('\n')
     parts = [f'<p style="font-size:16px; font-weight:650; margin:0 0 6px 0;">{html.escape(head)}</p>']
+    shown = False
     for line in [x for x in rest.split('\n') if x.strip()]:
+        if table and line.startswith('Block '):
+            if not shown:
+                cells = ''.join('<tr>' + ''.join(f'<{"td" if n else "th"} align="left" style="padding:3px 14px 3px 0; font-size:14px;">'
+                                                 f'{html.escape(x)}</{"td" if n else "th"}>' for x in row) + '</tr>'
+                                for n, row in enumerate(table))
+                parts.append(f'<table cellspacing="0">{cells}</table>')
+                shown = True
+            continue
         esc = html.escape(line.strip())
-        if esc.startswith('If you answer') or esc.startswith('If you do not want'):
+        if esc.startswith('If you answer'):
             colon = esc.find(':')
             esc = f'<b>{esc[:colon + 1]}</b>{esc[colon + 1:]}' if colon > 0 else esc
         indent = ('margin:2px 0 2px 18px;' if esc.startswith('\u2022') else 'margin:4px 0;') + ' font-size:14px;'
@@ -286,40 +314,50 @@ def question_banner(parent, text):
 
 HELP_OVERVIEW = (
     '## How Plasmatti works\n'
-    'Plasmatti turns the files exported by the ICP-OES instrument into the results report, in six steps. The steps '
-    'are listed on the left. Click a finished step to go back to it; Next brings you forward again.\n'
-    '1. Import: choose the files of one measurement session.\n'
-    '2. Questions: Plasmatti identifies samples, blanks and standards by itself and asks only what it cannot decide '
-    'safely.\n'
-    '3. Samples: how the samples were prepared (liquid or solid, dilution, mass and volume) and the unit of the results.\n'
-    '4. Calculation rules: how the results are calculated; the defaults are already selected.\n'
-    '5. Results: every result, with how it was calculated.\n'
-    '6. Export: the results workbook and the explanations are written to a new folder.\n'
-    'Every step is always shown. Answers that Plasmatti already knows are filled in; check them and click Next.')
+    'Plasmatti calculates your results in six steps. The steps are listed on the left. Click a finished step to go back to '
+    'it.\n'
+    '1. Import: Choose the files of one measurement session.\n'
+    '2. Questions: Plasmatti finds the samples, blanks and standards. It asks you when it is not sure.\n'
+    '3. Samples: Tell Plasmatti how the samples were prepared.\n'
+    '4. Calculation rules: Check how the results are calculated. The defaults are already selected.\n'
+    '5. Results: Check the results and see how each one was calculated.\n'
+    '6. Export: Save the results in Excel and Word files.')
 
 HELP_WORDS = (
     '## Words used\n'
-    'Session (run): everything the instrument measured in one go from one autosampler tray.\n'
-    'Replicate: one of the repeated readings (usually 3 to 5) of the same solution; the result uses their mean.\n'
-    'Blank: a solution without the elements; its reading is subtracted. Sample blanks are measured with the samples, '
-    'standard blanks with the standards.\n'
-    'Standard: a solution of known concentration (for example 1 and 20 mg/L) used to correct the readings.\n'
-    'RSD: relative standard deviation of the replicates, in %.\n'
-    'LOQ / DL: limit of quantification / detection limit. A result below it is reported as "<limit".\n'
-    'Wavelength (line) and view: each element is measured at several wavelengths, axially or radially; Plasmatti uses '
-    'the best one.\n'
-    'Dilution factor: how many times a sample was diluted before it was measured (1 mL made up to 10 mL = 10).\n'
-    'Extrapolated (↑): above the highest standard; the value is less certain.')
+    '| Measurement session | All measurements that belong together, usually from one day and one autosampler tray.\n'
+    '| Replicate | One of the repeated measurements of the same solution, usually 3 to 5.\n'
+    '| Sample blank | A solution prepared like the samples, but without a sample. Its value is subtracted from the samples.\n'
+    '| Standard | A solution with a known concentration. Plasmatti uses it to correct the results.\n'
+    '| Standard blank | The blank that belongs to the standards. Its value is subtracted from the standards.\n'
+    '| SD and RSD | They show how much the replicates differ from each other. RSD is the SD in % of the mean.\n'
+    '| Limit (LOQ or LOD) | The lowest concentration that can be measured (LOQ) or detected (LOD) reliably. A lower result '
+    'is shown as, for example, <0.013.\n'
+    '| Wavelength | Each element gives light at several wavelengths. Plasmatti chooses one of them for each element.\n'
+    '| Axial and radial | The two directions from which the instrument looks at the plasma.\n'
+    '| Dilution factor | How many times the sample was diluted. If 1 mL is made up to 10 mL, the factor is 10.')
 
 
 def _help_html(text):
-    """'## Heading' lines become headings; other lines become paragraphs."""
+    """'## Heading' lines become headings, '| word | meaning' lines a table, and other lines paragraphs."""
     import html as _html
-    out = []
+    out, rows = [], []
+
+    def table():
+        if rows:
+            out.append('<table cellspacing="0">' + ''.join(
+                f'<tr><td style="padding:3px 18px 3px 0;"><b>{first}</b></td>'
+                + ''.join(f'<td style="padding:3px 14px 3px 0;">{x}</td>' for x in rest) + '</tr>' for first, *rest in rows)
+                + '</table>')
+            rows.clear()
     for raw in str(text).split('\n'):
         block = raw.strip()
         if not block:
             continue
+        if block.startswith('| '):
+            rows.append([_html.escape(x) for x in block[2:].split(' | ')])
+            continue
+        table()
         if block.startswith('## '):
             out.append(f'<h3 style="color:#20334B; margin:14px 0 4px 0;">{_html.escape(block[3:])}</h3>')
         elif raw.startswith('    '):          # a formula: own line, indented, upright serif
@@ -327,11 +365,12 @@ def _help_html(text):
                        f'font-size:15px; white-space:pre;">{_html.escape(block)}</p>')
         else:
             out.append(f'<p style="margin:3px 0;">{_html.escape(block)}</p>')
+    table()
     return ''.join(out)
 
 
-def show_help(parent, title, text, extras=True):
-    """The instructions of a page, followed by the overview of the six steps and the words used."""
+def show_help(parent, title, text, extras=False):
+    """The instructions of a page (with extras=True, for Step 1, followed by how Plasmatti works and the words used)."""
     dlg = QDialog(parent)
     dlg.setWindowTitle(title)
     dlg.resize(820, 680)
@@ -353,7 +392,7 @@ def show_help(parent, title, text, extras=True):
     return dlg
 
 
-def help_row(layout, parent, summary_text, help_title, help_text):
+def help_row(layout, parent, summary_text, help_title, help_text, extras=False):
     """Compact page header: one bold summary line and a 'Read instructions' button
     that opens the details (same pattern as Elementti)."""
     row = QHBoxLayout()
@@ -364,8 +403,8 @@ def help_row(layout, parent, summary_text, help_title, help_text):
     label.setStyleSheet('font-weight: 600;')
     button = QPushButton('Read instructions')
     button.setFixedWidth(130)
-    button.setToolTip('Show instructions for this page')
-    button.clicked.connect(lambda: show_help(parent, help_title, help_text))
+    button.setToolTip('Show the instructions')
+    button.clicked.connect(lambda: show_help(parent, help_title, help_text, extras))
     row.addWidget(label, 1)
     row.addWidget(button)
     layout.addLayout(row)
@@ -380,36 +419,6 @@ def scrolling(widget):
     area.setWidget(widget)
     return area
 
-
-def pick_history_run(parent, runs):
-    """Searchable list of run folders (separate runs are never pooled)."""
-    dialog = QDialog(parent)
-    dialog.setWindowTitle('Choose one analytical run')
-    dialog.resize(940, 600)
-    v = QVBoxLayout(dialog)
-    v.addWidget(QLabel('Search by date, method or requester. Separate runs are never pooled.'))
-    search = QLineEdit()
-    search.setPlaceholderText('Filter run folders')
-    v.addWidget(search)
-    listing = QListWidget()
-    v.addWidget(listing)
-    for i, run in enumerate(runs):
-        item = QListWidgetItem(run.label)
-        item.setData(Qt.UserRole, i)
-        listing.addItem(item)
-
-    def filter_list(text):
-        for i in range(listing.count()):
-            listing.item(i).setHidden(text.casefold() not in listing.item(i).text().casefold())
-    search.textChanged.connect(filter_list)
-    buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-    v.addWidget(buttons)
-    buttons.accepted.connect(dialog.accept)
-    buttons.rejected.connect(dialog.reject)
-    listing.itemDoubleClicked.connect(lambda *_: dialog.accept())
-    if dialog.exec() != QDialog.Accepted or listing.currentItem() is None:
-        return None
-    return runs[listing.currentItem().data(Qt.UserRole)]
 
 def write_autosampler_file(path, rows, note=''):
     """An autosampler file with number, position and sample name, which Plasmatti
@@ -445,18 +454,17 @@ def write_autosampler_file(path, rows, note=''):
 def edit_sample_names(parent, rows, edits, note=''):
     """The sample names of a database import, in a table the analyst can edit. rows: [(measurement,
         position, instrument name)]; edits: {measurement: name}. Returns (edits, names_file) or None when
-        cancelled. Only names that differ from the instrument's are kept as edits."""
+        canceled. Only names that differ from the instrument's are kept as edits."""
     dialog = QDialog(parent)
     dialog.setWindowTitle('Sample names')
     dialog.resize(900, 640)
     v = QVBoxLayout(dialog)
-    intro = QLabel('The sample names are read from the instrument database. Edit a name in the column "Name used". '
-                   'The database is not changed; where a name was edited, the results show both names. Plasmatti '
-                   'recognises blanks and standards from their names, so it checks the session again after an edit.')
+    intro = QLabel('Check the sample names. To change a name, edit it in the last column. The database itself is not changed. '
+                   'Plasmatti recognizes the blanks and standards by their names.')
     intro.setWordWrap(True)
     v.addWidget(intro)
     table = QTableWidget(len(rows), 4)
-    table.setHorizontalHeaderLabels(['Measurement', 'Position', 'Instrument name', 'Name used'])
+    table.setHorizontalHeaderLabels(['Measurement', 'Tray position', 'Name in the database', 'Name in Plasmatti'])
     table.verticalHeader().setVisible(False)
     table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
     table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
@@ -485,13 +493,14 @@ def edit_sample_names(parent, rows, edits, note=''):
         table.blockSignals(True)
         changed = current()
         for i, (seq, _, _) in enumerate(rows):
-            colour = QColor('#FFF1E0') if seq in changed else QColor('#F0FBF3')
+            color = QColor('#FFF1E0') if seq in changed else QColor('#F0FBF3')
             for c in (2, 3):
                 item = table.item(i, c)
                 if item is not None:
-                    item.setBackground(colour)
+                    item.setBackground(color)
         table.blockSignals(False)
-        status.setText(f'{len(changed)} name(s) edited.' if changed else 'All names as in the instrument database.')
+        n = len(changed)
+        status.setText(f'{n} name{"" if n == 1 else "s"} changed.' if n else 'No names changed.')
 
     def load_file():
         path, _ = QFileDialog.getOpenFileName(dialog, 'Load names from an autosampler file', '',
@@ -501,7 +510,7 @@ def edit_sample_names(parent, rows, edits, note=''):
         try:
             mapping, _ = importers.parse_autosampler(path)
         except Exception as exc:
-            ui.warn(dialog, 'Names not loaded', exc)
+            ui.warn(dialog, 'The names were not loaded', exc)
             return
         used = 0
         for i, (seq, pos, _) in enumerate(rows):
@@ -511,8 +520,10 @@ def edit_sample_names(parent, rows, edits, note=''):
         state['file'] = path
         mark()
         missing = sum(1 for _, pos, _ in rows if pos not in mapping)
-        ui.info(dialog, 'Names loaded', f'{used} name(s) taken from {Path(path).name} by tray position.' +
-                (f' {missing} measurement(s) have no position in the file and keep their name.' if missing else ''))
+        text = f'{used} name{" was" if used == 1 else "s were"} loaded from {Path(path).name}.'
+        if missing:
+            text += (f' {missing} measurement{" is" if missing == 1 else "s are"} not in the file and keep{"s its name" if missing == 1 else " their names"}.')
+        ui.info(dialog, 'Names loaded', text)
 
     def save_file():
         path, _ = QFileDialog.getSaveFileName(dialog, 'Save as autosampler file', 'Autosampler file.xlsx',
@@ -525,10 +536,10 @@ def edit_sample_names(parent, rows, edits, note=''):
         try:
             left = write_autosampler_file(path, [(seq, pos, names.get(seq, name)) for seq, pos, name in rows], note)
         except Exception as exc:
-            ui.warn(dialog, 'Not saved', exc)
+            ui.warn(dialog, 'The names were not saved', exc)
             return
-        ui.info(dialog, 'Saved', f'Saved as {Path(path).name}.' +
-                (f' {left} measurement(s) without a tray position are not in it.' if left else ''))
+        ui.info(dialog, 'Names saved', f'The names were saved in {Path(path).name}.' + (
+            f' {left} measurement{" has" if left == 1 else "s have"} no tray position and {"is" if left == 1 else "are"} not in the file.' if left else ''))
 
     def undo():
         for i, (_, _, name) in enumerate(rows):
@@ -536,9 +547,9 @@ def edit_sample_names(parent, rows, edits, note=''):
         mark()
 
     row = QHBoxLayout()
-    load_btn = QPushButton('Load names from a file')
+    load_btn = QPushButton('Load names from an autosampler file')
     save_btn = QPushButton('Save as autosampler file (Excel)')
-    undo_btn = QPushButton('Undo all edits')
+    undo_btn = QPushButton('Undo all changes')
     for b in (load_btn, save_btn, undo_btn):
         row.addWidget(b)
     row.addStretch(1)
@@ -563,18 +574,18 @@ def ask_export_unit(parent, path, examples):
     """Asks for the unit of an export that gives none, and shows some of its concentrations. Returns the unit, or
     None when the user cancels. No unit is chosen beforehand, so that it is never taken by accident."""
     dialog = QDialog(parent)
-    dialog.setWindowTitle('Unit of the concentrations')
+    dialog.setWindowTitle('Choose the unit')
     dialog.resize(640, 480)
     v = QVBoxLayout(dialog)
-    intro = QLabel(f'{Path(path).name} does not say in which unit its concentrations are. Choose the unit that was used in '
-                   'the instrument software. A wrong unit gives wrong results. If you do not know the unit, cancel and '
-                   'look it up in the method of the instrument software.')
+    intro = QLabel(f'The file {Path(path).name} does not give the unit of the concentrations. Choose the unit that you used in the '
+                   'instrument software. A wrong unit gives wrong results. If you are not sure, click Cancel and check it in the '
+                   'instrument software.')
     intro.setWordWrap(True)
     v.addWidget(intro)
     if examples:
-        v.addWidget(QLabel('Some concentrations in the file, without a unit:'))
+        v.addWidget(QLabel('Some values from your file'))
         table = QTableWidget(len(examples), 3)
-        table.setHorizontalHeaderLabels(['Solution', 'Emission line', 'Concentration'])
+        table.setHorizontalHeaderLabels(['Name', 'Wavelength', 'Concentration'])
         table_setup(table, stretch_cols=(0,), minimum_height=150)
         for r, cells in enumerate(examples):
             for c, text in enumerate(cells):
@@ -603,15 +614,14 @@ def ask_export_unit(parent, path, examples):
 
 
 def describe_export(parent, path, rows):
-    """The user describes once which rows and columns of another instrument's export hold what. Returns the
-        profile (also saved for the next file from the same instrument) or None."""
+    """The user tells once what each column of an unknown file means. Returns the profile (also saved for the next file
+    with the same columns) or None."""
     dialog = QDialog(parent)
-    dialog.setWindowTitle('Describe the columns of this export')
-    dialog.resize(1180, 780)
+    dialog.setWindowTitle('What do the columns mean?')
+    dialog.resize(1000, 760)
     v = QVBoxLayout(dialog)
-    intro = QLabel(f'Plasmatti does not know the layout of {Path(path).name}. Tell it once which rows and columns hold '
-                   'what. It checks your choice on the whole file and remembers it for the next file with the same '
-                   'columns. Row numbers and column letters are as in the preview below (as in Excel).')
+    intro = QLabel(f'Plasmatti does not know the layout of {Path(path).name}. Tell it what each column means. You do this only once, '
+                   'because Plasmatti remembers it for the next file with the same columns.')
     intro.setWordWrap(True)
     v.addWidget(intro)
     shown_rows = rows[:40]
@@ -634,115 +644,130 @@ def describe_export(parent, path, rows):
     table.resizeColumnsToContents()
     for c in range(width):
         table.setColumnWidth(c, min(table.columnWidth(c) + 12, 260))
-    table.setMinimumHeight(260)
+    table.setMinimumHeight(200)
     v.addWidget(table, 1)
+    frame, fv = card('How is your table arranged?')
+    long_btn, wide_btn = QRadioButton('Each wavelength has its own row'), QRadioButton('Each wavelength has its own column')
+    long_btn.setChecked(True)
+    line = QHBoxLayout()
+    line.addWidget(long_btn)
+    line.addSpacing(24)
+    line.addWidget(wide_btn)
+    line.addStretch(1)
+    fv.addLayout(line)
+    v.addWidget(frame)
 
-    layout_box = QComboBox()
-    layout_box.addItem('One row for each solution and emission line (long table)', 'long')
-    layout_box.addItem('One row for each solution, the emission lines in columns across (wide table)', 'wide')
-    form = QFormLayout()
-    form.addRow('How the table is arranged', layout_box)
-
-    def row_spin(minimum=1, value=1):
-        s = QSpinBox()
-        s.setRange(minimum, max(1, len(rows)))
-        s.setValue(value)
-        return s
-
-    def column_box(optional=True):
-        b = QComboBox()
-        if optional:
-            b.addItem('(not in the export)', None)
-        for c in range(width):
-            b.addItem(letter(c), c)
-        return b
-    header_row = row_spin(1, 1)
-    first_row = row_spin(1, 2)
-    unit_box = QComboBox()
-    unit_box.addItem('(given in the export)', '')
-    for unit in ('mg/L', 'ppm', 'µg/L', 'ppb'):
-        unit_box.addItem(unit, unit)
-    form.addRow('Row with the column names (long) or the emission lines (wide)', header_row)
-    form.addRow('First row with measurements', first_row)
-    fields = [('label', 'Solution name', False), ('line', 'Emission line (long table only)', True),
-              ('mean', 'Concentration, mean (long table only)', True), ('sd', 'Standard deviation', True),
-              ('rsd', 'RSD (%)', True), ('replicate', 'Replicate number (one row per replicate)', True),
-              ('nominal', 'Standard concentration (nominal)', True), ('sequence', 'Run order (measurement number)', True),
-              ('position', 'Autosampler position', True), ('unit', 'Unit of each row', True)]
-    boxes = {}
-    for key, text, optional in fields:
-        boxes[key] = column_box(optional)
-        form.addRow(text, boxes[key])
-    quantity_row = QSpinBox()
-    quantity_row.setRange(0, max(1, len(rows)))
-    quantity_row.setSpecialValueText('(none)')
-    unit_row = QSpinBox()
-    unit_row.setRange(0, max(1, len(rows)))
-    unit_row.setSpecialValueText('(none)')
+    def row_spin(minimum, value, none=''):
+        spin = QSpinBox()
+        spin.setRange(minimum, max(1, len(rows)))
+        spin.setValue(value)
+        if none:
+            spin.setSpecialValueText(none)
+        return spin
+    header_row, first_row = row_spin(1, 1), row_spin(1, 2)
+    quantity_row, unit_row = row_spin(0, 0, '(not in my file)'), row_spin(0, 0, '(not in my file)')
+    fields = [('label', 'Sample name', False), ('line', 'Wavelength', False), ('mean', 'Concentration', False),
+              ('sd', 'Standard deviation', True), ('rsd', 'RSD (%)', True), ('replicate', 'Replicate number', True),
+              ('nominal', 'Known concentration of the standards', True), ('sequence', 'Measurement order', True),
+              ('position', 'Tray position', True), ('unit', 'Unit', True)]
+    boxes = {key: QComboBox() for key, _, _ in fields}
     quantity_names = {k: QComboBox() for k in ('mean', 'sd', 'nominal')}
-    form.addRow('Wide table: row naming what each column holds', quantity_row)
-    form.addRow('Wide table: row with the units', unit_row)
-    for key, text in (('mean', 'Wide table: name of the mean concentration columns'),
-                      ('sd', 'Wide table: name of the standard deviation columns'),
-                      ('nominal', 'Wide table: name of the standard concentration columns')):
-        form.addRow(text, quantity_names[key])
-    form.addRow('Unit, if the export does not give it', unit_box)
-    join = QCheckBox('Join rows named "name - 1", "name - 2" and so on into one measurement with replicates')
-    join.setChecked(True)
-    form.addRow('Replicates in the name', join)
-    name = QLineEdit(f'Export like {Path(path).name}')
-    form.addRow('Name of this layout (to find it again)', name)
-    holder = QWidget()
-    holder.setLayout(form)
-    scroll = QScrollArea()
-    scroll.setWidgetResizable(True)
-    scroll.setWidget(holder)
-    scroll.setMinimumHeight(250)
-    v.addWidget(scroll, 1)
-    result = QLabel('')
-    result.setWordWrap(True)
-    v.addWidget(result)
 
-    def fill_quantities():
+    def fill_columns(*_):
+        """The lists show the letter and the name of each column: "A, Probe"."""
+        r = header_row.value() - 1
+        for key, _, optional in fields:
+            box, keep = boxes[key], boxes[key].currentData()
+            box.blockSignals(True)
+            box.clear()
+            box.addItem('(not in my file)' if optional else 'Choose the column', None)
+            for c in range(width):
+                name = vendor_exports._cell_text(rows[r][c]) if r < len(rows) and c < len(rows[r]) else ''
+                box.addItem(f'{letter(c)}, {name}' if name else letter(c), c)
+            box.setCurrentIndex(max(0, box.findData(keep)))
+            box.blockSignals(False)
+
+    def fill_quantities(*_):
         r = quantity_row.value() - 1
         texts = sorted({vendor_exports._cell_text(c) for c in rows[r] if vendor_exports._cell_text(c)}) if r >= 0 else []
         for key, box in quantity_names.items():
             keep = box.currentData()
+            box.blockSignals(True)
             box.clear()
-            box.addItem('(not in the export)' if key != 'mean' else '(every emission line column)', None)
+            box.addItem('(not in my file)' if key != 'mean' else '(all columns with a wavelength)', None)
             for t in texts:
                 box.addItem(t, t)
-            i = box.findData(keep)
-            box.setCurrentIndex(max(0, i))
+            box.setCurrentIndex(max(0, box.findData(keep)))
+            box.blockSignals(False)
+    sides = QHBoxLayout()
+    needed, nv = card('Necessary')
+    extra, ev = card('Optional')
+    left, right = QFormLayout(), QFormLayout()
+    nv.addLayout(left)
+    nv.addStretch(1)
+    join = QCheckBox('Rows named "Sample - 1" and "Sample - 2" are replicates')
+    join.setChecked(True)
+    left.addRow('Row with the column names', header_row)
+    left.addRow('First row with measurements', first_row)
+    for key, text, optional in fields:
+        (right if optional else left).addRow(text, boxes[key])
+    right.addRow('Row with the names of the values', quantity_row)
+    right.addRow('Name of the concentrations', quantity_names['mean'])
+    right.addRow('Name of the standard deviations', quantity_names['sd'])
+    right.addRow('Name of the known concentrations', quantity_names['nominal'])
+    right.addRow('Row with the units', unit_row)
+    right.addRow(join)
+    area = scrolling(QWidget())
+    area.widget().setLayout(right)
+    ev.addWidget(area)
+    sides.addWidget(needed, 1)
+    sides.addWidget(extra, 1)
+    v.addLayout(sides, 1)
+    result = QLabel('')
+    result.setWordWrap(True)
+    v.addWidget(result)
+
+    def arrange(*_):
+        wide = wide_btn.isChecked()
+        left.labelForField(header_row).setText('Row with the wavelengths' if wide else 'Row with the column names')
+        for form, widget, on in ([(left, boxes[k], not wide) for k in ('line', 'mean')]
+                                 + [(right, boxes[k], not wide) for k in ('sd', 'rsd', 'replicate', 'nominal', 'unit')]
+                                 + [(right, x, wide) for x in (quantity_row, *quantity_names.values(), unit_row)]):
+            widget.setVisible(on)
+            form.labelForField(widget).setVisible(on)
 
     def guess():
-        """Starts from what Plasmatti can tell: the row whose cells look like column names or emission lines."""
+        """Starts from what Plasmatti can tell: the row whose cells look like column names or wavelengths."""
         for r, row in enumerate(rows[:12]):
             keys = [vendor_exports._vendor_header_key(c) for c in row]
-            lines = sum(vendor_exports.vendor_channel(c) is not None for c in row)
-            if lines >= 2:
-                layout_box.setCurrentIndex(layout_box.findData('wide'))
+            if sum(vendor_exports.vendor_channel(c) is not None for c in row) >= 2:
+                wide_btn.setChecked(True)
                 header_row.setValue(r + 1)
                 first_row.setValue(min(len(rows), r + 2))
+                fill_columns()
                 return
             hits = {f: c for f, aliases in vendor_exports.LONG_ALIASES.items() for c, k in enumerate(keys) if k in aliases}
             if len(hits) >= 2:
                 header_row.setValue(r + 1)
                 first_row.setValue(min(len(rows), r + 2))
+                fill_columns()
                 for f, c in hits.items():
                     if f in boxes:
                         boxes[f].setCurrentIndex(boxes[f].findData(c))
                 return
+        fill_columns()
     guess()
-    quantity_row.valueChanged.connect(fill_quantities)
     fill_quantities()
+    arrange()
+    header_row.valueChanged.connect(fill_columns)
+    quantity_row.valueChanged.connect(fill_quantities)
+    wide_btn.toggled.connect(arrange)
 
     def profile():
-        layout = layout_box.currentData()
-        p = {'name': name.text().strip() or f'Export like {Path(path).name}', 'version': vendor_exports.VENDOR_PROFILE_VERSION,
-             'layout': layout, 'first_data_row': first_row.value() - 1, 'default_unit': unit_box.currentData() or '',
-             'join_name_replicates': join.isChecked()}
-        if layout == 'long':
+        p = {'name': f'Export like {Path(path).name}', 'version': vendor_exports.VENDOR_PROFILE_VERSION,
+             'layout': 'wide' if wide_btn.isChecked() else 'long', 'first_data_row': first_row.value() - 1,
+             'default_unit': state.get('unit', ''), 'join_name_replicates': join.isChecked()}
+        if p['layout'] == 'long':
             cols = {k: b.currentData() for k, b in boxes.items() if b.currentData() is not None}
             p.update({'header_row': header_row.value() - 1, 'columns': cols,
                       'header_names': {k: vendor_exports._cell_text(rows[header_row.value() - 1][c])
@@ -759,34 +784,45 @@ def describe_export(parent, path, rows):
 
     state = {}
 
+    def changed(*_):
+        state.pop('profile', None)
+        use.setEnabled(False)
+
     def check():
         p = profile()
-        if p['layout'] == 'long' and not {'label', 'line', 'mean'} <= set(p['columns']):
-            result.setText('A long table needs at least the solution name, the emission line and the mean concentration.')
-            return
-        if p['layout'] == 'wide' and p.get('label_col') is None:
-            result.setText('A wide table needs at least the column of the solution names.')
+        missing = ([text for key, text, optional in fields if not optional and key not in p['columns']] if p['layout'] == 'long'
+                   else ['Sample name'] if p.get('label_col') is None else [])
+        if missing:
+            result.setText('Choose the column for ' + wording.names(missing) + '.')
             return
         try:
             got, standards = vendor_exports.parse_vendor_table(path, p)
+        except vendor_exports.VendorUnitMissing as exc:
+            unit = ask_export_unit(dialog, path, exc.examples)
+            if unit is None:
+                result.setText('The file does not give the unit of the concentrations. Click "Check the whole file" again to choose it.')
+                return
+            state['unit'] = unit
+            check()
+            return
         except Exception as exc:
-            result.setText(f'Not readable with these choices: {exc}')
-            state.pop('profile', None)
-            use.setEnabled(False)
+            result.setText(f'Plasmatti cannot read the file with these columns. {exc}')
+            changed()
             return
         solutions = len({r.sequence for r in got.readings})
         lines = sorted({r.channel for r in got.readings})
-        text = (f'Read: {solutions} solutions, {len(lines)} emission lines ({", ".join(lines[:6])}'
-                + (' and more' if len(lines) > 6 else '') + f'), {len(standards)} standards with their '
-                'concentrations given in the export.')
+        text = (f'Plasmatti found {solutions} solutions and {len(lines)} wavelength{"" if len(lines) == 1 else "s"} '
+                f'({", ".join(lines[:6])}' + (' and more' if len(lines) > 6 else '') + ').')
+        if standards:
+            text += f' The file gives the concentrations of {len(standards)} standards.'
         if got.warnings:
             text += ' ' + ' '.join(got.warnings[:2])
         result.setText(text)
         state['profile'] = p
         use.setEnabled(True)
     buttons = QHBoxLayout()
-    check_btn = QPushButton('Check these choices on the whole file')
-    use = QPushButton('Use and remember this layout')
+    check_btn = QPushButton('Check the whole file')
+    use = QPushButton('Use and remember')
     use.setEnabled(False)
     cancel = QPushButton('Cancel')
     buttons.addWidget(check_btn)
@@ -797,64 +833,84 @@ def describe_export(parent, path, rows):
     check_btn.clicked.connect(check)
     use.clicked.connect(dialog.accept)
     cancel.clicked.connect(dialog.reject)
-    join.toggled.connect(lambda *_: (state.pop('profile', None), use.setEnabled(False)))
-    for widget in [layout_box, header_row, first_row, unit_box, quantity_row, unit_row, *boxes.values(),
-                   *quantity_names.values()]:
+    join.toggled.connect(changed)
+    wide_btn.toggled.connect(changed)
+    for widget in [header_row, first_row, quantity_row, unit_row, *boxes.values(), *quantity_names.values()]:
         signal = getattr(widget, 'currentIndexChanged', None) or widget.valueChanged
-        signal.connect(lambda *_: (state.pop('profile', None), use.setEnabled(False)))
+        signal.connect(changed)
     if dialog.exec() != QDialog.Accepted or 'profile' not in state:
         return None
     try:
         vendor_exports.save_vendor_profile(state['profile'])
     except OSError as exc:
-        ui.warn(parent, 'Layout not saved', f'The layout is used now but could not be saved for later: {exc}')
+        ui.warn(parent, 'The columns were not remembered', f'Plasmatti uses them now, but it could not save them for the next file. {exc}')
     return state['profile']
 
+
 def pick_instrument_day(parent, days):
-    """The day to import from the instrument database (newest first). Returns one entry of
-        instrument_sessions() or None."""
+    """The measurement session to open from an instrument file that holds several (newest first). Returns one entry of
+    instrument_sessions() or None."""
     dialog = QDialog(parent)
-    dialog.setWindowTitle('Choose the day to import')
+    dialog.setWindowTitle('Choose a measurement session')
     dialog.resize(860, 560)
     v = QVBoxLayout(dialog)
-    v.addWidget(QLabel('The instrument database holds every day measured on the instrument. Choose the day of '
-                       'this session. The newest day is at the top.'))
+    v.addWidget(QLabel('This file contains several sessions. Select the one you want to process. The newest is at the top.'))
     search = QLineEdit()
-    search.setPlaceholderText('Filter by date, name or method')
+    search.setPlaceholderText('Search by date, name or method')
     v.addWidget(search)
-    listing = QListWidget()
-    v.addWidget(listing, 1)
+    table = QTableWidget(len(days), 4)
+    table.setHorizontalHeaderLabels(['Date', 'Name', 'Method', 'Measurements'])
+    table_setup(table, stretch_cols=(1, 2), minimum_height=300)
+    table.setSelectionBehavior(QAbstractItemView.SelectRows)
+    table.setSelectionMode(QAbstractItemView.SingleSelection)
+    for i, d in enumerate(days):
+        when = d.get('date')
+        cells = (f'{when.day} {when.strftime("%b %Y")}' if when else '', d.get('name', ''), ', '.join(d.get('methods') or []), str(d['samples']))
+        for c, text in enumerate(cells):
+            table.setItem(i, c, readonly(text))
+    v.addWidget(table, 1)
     shown = QLabel('')
     shown.setWordWrap(True)
     v.addWidget(shown)
-    for i, d in enumerate(days):
-        item = QListWidgetItem(f'{winlab_db.session_label(d)}   {d["samples"]} measurements')
-        item.setData(Qt.UserRole, i)
-        item.setToolTip('First measurements: ' + ', '.join(x for x in d['first_samples'] if x))
-        listing.addItem(item)
+    buttons = _save_buttons('Open this session')
+    ok = buttons.buttons()[0] if buttons.buttonRole(buttons.buttons()[0]) == QDialogButtonBox.AcceptRole else buttons.buttons()[1]
 
-    def filter_list(text):
-        for i in range(listing.count()):
-            listing.item(i).setHidden(text.casefold() not in listing.item(i).text().casefold())
+    def chosen():
+        """The selected row, only when it is shown (a row that the search hides cannot be opened)."""
+        rows = [i.row() for i in table.selectionModel().selectedRows()]
+        return rows[0] if rows and not table.isRowHidden(rows[0]) else None
 
     def show_first(*_):
-        item = listing.currentItem()
-        d = days[item.data(Qt.UserRole)] if item is not None else None
-        shown.setText(('First measurements of this day: ' + ', '.join(x for x in d['first_samples'] if x))
-                      if d and d['first_samples'] else '')
-    search.textChanged.connect(filter_list)
-    listing.currentItemChanged.connect(show_first)
-    buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-    buttons.button(QDialogButtonBox.Ok).setText('Import this day')
+        i = chosen()
+        ok.setEnabled(i is not None)
+        names = [x for x in days[i]['first_samples'] if x] if i is not None else []
+        shown.setText('First measurements in this session: ' + ', '.join(names) if names else '')
+
+    def search_list(text):
+        first = None
+        for i in range(table.rowCount()):
+            words = ' '.join(table.item(i, c).text() for c in range(4)).casefold()
+            hidden = not all(w in words for w in text.casefold().split())
+            table.setRowHidden(i, hidden)
+            if first is None and not hidden:
+                first = i
+        if chosen() is None:                          # the first session that the search shows
+            table.clearSelection()
+            if first is not None:
+                table.selectRow(first)
+        show_first()
+    search.textChanged.connect(search_list)
+    table.itemSelectionChanged.connect(show_first)
     v.addWidget(buttons)
     buttons.accepted.connect(dialog.accept)
     buttons.rejected.connect(dialog.reject)
-    listing.itemDoubleClicked.connect(lambda *_: dialog.accept())
-    if listing.count():
-        listing.setCurrentRow(0)
-    if dialog.exec() != QDialog.Accepted or listing.currentItem() is None:
+    table.itemDoubleClicked.connect(lambda *_: dialog.accept() if chosen() is not None else None)
+    if days:
+        table.selectRow(0)
+    show_first()
+    if dialog.exec() != QDialog.Accepted or chosen() is None:
         return None
-    return days[listing.currentItem().data(Qt.UserRole)]
+    return days[chosen()]
 
 
 # --------------------------------------------------------------------------
@@ -862,39 +918,40 @@ def pick_instrument_day(parent, days):
 # --------------------------------------------------------------------------
 
 METHOD_HELP = (
-    '## This window\n'
-    'The method is the name of the measurement programme. Plasmatti found it from the file names and the measured '
-    'wavelengths. Confirm it, or choose another one from the list or import its table.\n\n'
-    '## The wavelength table\n'
-    'Priority: 1 is the preferred wavelength for an element, 2 is the second choice.\n'
-    'View: axial or radial, the two ways the instrument looks at the plasma.\n'
-    'LOQ is the limit of quantification and DL is the detection limit. Results below the limit are shown as "<limit".\n'
-    'Only the wavelengths that need attention (no priority or no limit) are listed; "Show all wavelengths" shows every '
-    'row. "Use only this" forces that wavelength for its element; "Enabled" switched off leaves a wavelength out.\n\n'
-    '## Good to know\n'
-    'The calculation rules (standard correction, replicates, wavelength choice, limits) are set in step 4 '
-    '"Calculation rules"; click it in the list on the left.')
+    '## What to do here\n'
+    'Usually you do not need to change anything. If you know the limits of your wavelengths, enter them here. You can also '
+    'add a table with all your limits.\n'
+    '## The columns\n'
+    'Priority: 1 is your preferred wavelength of an element, and 2 is the second choice.\n'
+    'Limit: a result below it is shown as, for example, <0.013.\n'
+    'Limit type: LOQ is the limit of quantification, and LOD is the limit of detection.\n'
+    'Always use this: Plasmatti uses this wavelength for the element and does not choose another one.\n'
+    'Can be used: remove the check mark if Plasmatti must not use this wavelength.')
 
 
 class MethodDialog(QDialog):
-    """Edit the method on a DRAFT copy. ``self.project`` is the draft; the
-    caller adopts it only if the dialog is accepted."""
+    """The wavelengths of the session with their priorities and limits (and, when the user has saved methods, the choice
+    of the method). ``self.project`` is a draft; the caller adopts it only if the dialog is accepted."""
 
     def __init__(self, project, parent=None, question=''):
         super().__init__(parent)
-        self.setWindowTitle('Method and wavelengths')
+        self.setWindowTitle('Wavelengths and limits')
         self.resize(900, 520)
         self.project = copy.deepcopy(project)
         self.library = methods.load_library()
         self.question = question
         v = QVBoxLayout(self)
-        head = QLabel('Which method was used?')
-        font = head.font()
-        font.setBold(True)
-        font.setPointSize(font.pointSize() + 2)
-        head.setFont(font)
-        v.addWidget(head)
-        help_row(v, self, 'Confirm the method, or choose another one.', 'Method help', METHOD_HELP)
+        # a method is asked only when the user has saved methods (the built-in limit table is not a method)
+        self.has_methods = any(m.get('id') != self.library.get('master_id') for m in self.library.get('methods', []))
+        if self.has_methods:
+            head = QLabel('Which method was used?')
+            font = head.font()
+            font.setBold(True)
+            font.setPointSize(font.pointSize() + 2)
+            head.setFont(font)
+            v.addWidget(head)
+        help_row(v, self, 'Choose which wavelengths Plasmatti can use. If you know their limits, enter them here.',
+                 'Instructions for wavelengths and limits', METHOD_HELP)
         self.status = banner('', 'info')
         v.addWidget(self.status)
         self.candidate_box = QWidget()
@@ -914,16 +971,20 @@ class MethodDialog(QDialog):
         self.methods = QComboBox()
         self.methods.setMinimumWidth(320)
         self.apply_btn = QPushButton('Use this method')
-        self.import_btn = QPushButton('Import table')
-        self.import_btn.setToolTip('Use your own method table (XLS, XLSX or CSV)')
-        self.search.setToolTip('The methods in your method library. Use "Import table" for another one.')
-        row.addWidget(QLabel('Other method (library):'))
+        self.import_btn = QPushButton('Add my limit table')
+        self.import_btn.setToolTip('A table with your wavelengths and limits (XLSX, XLS or CSV)')
+        self.method_label = QLabel('Saved methods')
+        row.addWidget(self.method_label)
         row.addWidget(self.search)
         row.addWidget(self.methods, 1)
         row.addWidget(self.apply_btn)
         row.addWidget(self.import_btn)
+        if not self.has_methods:
+            row.addStretch(1)
+        for x in (self.method_label, self.search, self.methods, self.apply_btn, self.status):
+            x.setVisible(self.has_methods)
         v.addLayout(row)
-        self.confirm = QCheckBox('I accept these missing wavelengths and want to continue with this method.')
+        self.confirm = QCheckBox('Continue with this method, although some wavelengths are not in it')
         v.addWidget(self.confirm)
         self.wave_box = QWidget()
         wv = QVBoxLayout(self.wave_box)
@@ -931,8 +992,7 @@ class MethodDialog(QDialog):
         top = QHBoxLayout()
         self.wave_label = QLabel('')
         self.wave_label.setStyleSheet('font-weight: 600;')
-        self.wave_note = QLabel('Without a limit, results at these wavelengths are flagged "no reporting limit". '
-                                'You can enter a priority and limits here.')
+        self.wave_note = QLabel('')
         self.wave_note.setWordWrap(True)
         self.show_all_btn = QPushButton('Show all wavelengths')
         top.addWidget(self.wave_label, 1)
@@ -940,12 +1000,12 @@ class MethodDialog(QDialog):
         wv.addLayout(top)
         wv.addWidget(self.wave_note)
         self.table = QTableWidget(0, 8)
-        self.table.setHorizontalHeaderLabels(['Element', 'Wavelength and view', 'Priority', 'Limit (mg/L)',
-                                              'Limit (mg/kg)', 'Limit type', 'Use only this', 'Enabled'])
-        self.table.horizontalHeaderItem(2).setToolTip('1 = preferred wavelength, 2 = second choice (from the method table)')
-        self.table.horizontalHeaderItem(5).setToolTip('LOQ = limit of quantification, DL = detection limit')
-        self.table.horizontalHeaderItem(6).setToolTip('Use this wavelength for the element instead of the automatic choice')
-        self.table.horizontalHeaderItem(7).setToolTip('Untick to exclude this wavelength from the automatic choice')
+        self.table.setHorizontalHeaderLabels(['Element', 'Wavelength', 'Priority', 'Limit (mg/L)',
+                                              'Limit (mg/kg)', 'Limit type', 'Always use this', 'Can be used'])
+        self.table.horizontalHeaderItem(2).setToolTip('1 is your preferred wavelength, and 2 is the second choice')
+        self.table.horizontalHeaderItem(5).setToolTip('LOQ is the limit of quantification, and LOD is the limit of detection')
+        self.table.horizontalHeaderItem(6).setToolTip('Plasmatti uses this wavelength and does not choose another one')
+        self.table.horizontalHeaderItem(7).setToolTip('Remove the check mark if Plasmatti must not use this wavelength')
         self.table.setColumnHidden(4, True)      # mg/kg limits are calculated for each sample, not taken from the table
         table_setup(self.table, stretch_cols=(1,), minimum_height=110)
         wv.addWidget(self.table, 1)
@@ -953,7 +1013,7 @@ class MethodDialog(QDialog):
         self.problem_count = 0
         v.addWidget(self.wave_box, 1)
         v.addStretch(1)
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons = _save_buttons('Save')
         v.addWidget(buttons)
         buttons.accepted.connect(self.accept_if_valid)
         buttons.rejected.connect(self.reject)
@@ -1045,8 +1105,9 @@ class MethodDialog(QDialog):
             for c, val in ((2, cfg.preference_order), (3, cfg.dl_mg_l), (4, cfg.dl_mg_kg)):
                 self.table.setItem(i, c, QTableWidgetItem(numeric_text(val)))
             kind = QComboBox()
-            kind.addItems(['LOQ', 'LOD', 'DL'])
-            kind.setCurrentText(cfg.limit_kind)
+            kind.addItems(['LOQ', 'LOD'])
+            # DL is the word of older projects; without a limit the usual kind is offered
+            kind.setCurrentText('LOQ' if self._needs_attention(cfg) else 'LOD' if cfg.limit_kind == 'DL' else cfg.limit_kind)
             self.table.setCellWidget(i, 5, kind)
             for c, val in ((6, cfg.manual_select), (7, cfg.enabled)):
                 box = QCheckBox()
@@ -1057,13 +1118,13 @@ class MethodDialog(QDialog):
                 for c in range(5):
                     cell = self.table.item(i, c)
                     cell.setBackground(QColor('#FFF4E5'))
-                    cell.setToolTip('Not in the method table. No priority or reporting limit.')
+                    cell.setToolTip('This wavelength has no limit')
         self.problem_count = problems
         self.apply_row_filter()
 
     @staticmethod
     def _needs_attention(cfg):
-        return cfg.preference_order is None or (cfg.dl_mg_l is None and cfg.dl_mg_kg is None)
+        return cfg.dl_mg_l is None and cfg.dl_mg_kg is None
 
     def apply_row_filter(self):
         """Show only the rows that need attention, unless the user asks for all."""
@@ -1072,14 +1133,15 @@ class MethodDialog(QDialog):
             cfg = self.project.channels[self.table.item(i, 1).text()]
             self.table.setRowHidden(i, not self.show_all and not self._needs_attention(cfg))
         n = self.problem_count
-        if n:
-            self.wave_label.setText(f'{n} wavelength{"" if n == 1 else "s"} need{"s" if n == 1 else ""} attention.')
+        if n == 0:
+            self.wave_label.setText(f'All {total} wavelengths have a limit.')
         else:
-            self.wave_label.setText(f'All {total} wavelengths are in the method table.')
-        self.show_all_btn.setText('Show only wavelengths that need attention' if self.show_all else f'Show all {total} wavelengths')
-        self.show_all_btn.setVisible(total > 0)
+            self.wave_label.setText(f'{n} wavelength{"" if n == 1 else "s"} {"has" if n == 1 else "have"} no limit. '
+                                    f'{"Its" if n == 1 else "Their"} results are marked "No limit".')
+        self.show_all_btn.setText('Show only wavelengths without a limit' if self.show_all else f'Show all {total} wavelengths')
+        self.show_all_btn.setVisible(total > 0 and n < total)        # nothing more to show when all are listed
         self.table.setVisible(bool(self.show_all or n))
-        self.wave_note.setVisible(bool(n) and not self.show_all)
+        self.wave_note.hide()
         if self.show_all or not n:
             self.table.setMaximumHeight(16777215)
         else:
@@ -1099,10 +1161,10 @@ class MethodDialog(QDialog):
             try:
                 pref = parse_cell(self.table.item(i, 2).text(), ch + ' preference')
                 if pref is not None and (pref < 1 or int(pref) != pref):
-                    raise ValueError(f'{ch}: preference must be a positive whole number.')
+                    raise ValueError(f'{ch}: the priority must be 1, 2 or another whole number.')
                 lims = [parse_cell(self.table.item(i, c).text(), ch + ' reporting limit') for c in (3, 4)]
                 if any(x is not None and x <= 0 for x in lims):
-                    raise ValueError(f'{ch}: reporting limits must be positive.')
+                    raise ValueError(f'{ch}: the limit must be larger than zero.')
                 updates[ch] = (int(pref) if pref is not None else None, lims[0], lims[1],
                                self.table.cellWidget(i, 5).currentText(), self.table.cellWidget(i, 6).isChecked(),
                                self.table.cellWidget(i, 7).isChecked())
@@ -1111,14 +1173,14 @@ class MethodDialog(QDialog):
         if problems:
             raise ValueError('\n'.join(problems[:20]))
         if not any(u[5] for u in updates.values()):
-            raise ValueError('Enable at least one wavelength.')
+            raise ValueError('At least one wavelength must have a check mark under "Can be used".')
         manual_per_element = {}
         for ch, u in updates.items():
             if u[4] and u[5]:
                 manual_per_element.setdefault(core.split_channel(ch)[0], []).append(ch)
         dup = [el for el, chs in manual_per_element.items() if len(chs) > 1]
         if dup:
-            raise ValueError('Choose at most one wavelength per element in "Use only this": ' + ', '.join(dup))
+            raise ValueError('Choose only one wavelength of each element under "Always use this": ' + ', '.join(dup))
         for ch, (pref, l1, l2, kind, manual, use) in updates.items():
             cfg = self.project.channels[ch]
             if (pref, l1, l2, kind) != (cfg.preference_order, cfg.dl_mg_l, cfg.dl_mg_kg, cfg.limit_kind):
@@ -1136,10 +1198,10 @@ class MethodDialog(QDialog):
             self.project = draft
             self.refresh()
         except Exception as exc:
-            ui.warn(self, 'Method not applied', exc)
+            ui.warn(self, 'The method was not used', exc)
 
     def import_file(self):
-        path, _ = QFileDialog.getOpenFileName(self, 'Import method table', '', 'Method tables (*.xls *.xlsx *.csv)')
+        path, _ = QFileDialog.getOpenFileName(self, 'Add my limit table', '', 'Tables (*.xlsx *.xls *.csv)')
         if not path:
             return
         try:
@@ -1147,23 +1209,23 @@ class MethodDialog(QDialog):
             summary = methods.import_method_file(draft, path)
             self.project = draft
             self.refresh()
-            ui.info(self, 'Method imported', f'{summary["matched"]} measured channels defined by this table; '
-                    f'{len(summary["unmatched"])} measured channels have no entry and were reset to unresolved.')
+            total = summary['matched'] + len(summary['unmatched'])
+            ui.info(self, 'The table was added', f'The table has limits for {summary["matched"]} of the {total} wavelengths in this session.')
         except Exception as exc:
-            ui.warn(self, 'Method not imported', exc)
+            ui.warn(self, 'The table was not added', exc)
 
     def accept_if_valid(self):
         try:
             self.read_table()
-            if not self.project.settings.method:
-                raise ValueError('No method is applied. Choose one from the library or import its table.')
+            if self.has_methods and not self.project.settings.method:
+                raise ValueError('Choose one of your saved methods, or add your limit table.')
             if (self.project.method_recognition or {}).get('status') == 'REVIEW_APPLIED':
                 if not self.confirm.isChecked():
-                    raise ValueError('Tick the box to accept the missing wavelengths, or choose another method.')
+                    raise ValueError('Some wavelengths are not in this method. Confirm this with the check mark, or choose another method.')
                 identification.acknowledge_method(self.project, 'Reviewed in the Method dialog.')
             self.accept()
         except Exception as exc:
-            ui.warn(self, 'Please check the method settings', exc)
+            ui.warn(self, 'Please check the table', exc)
 
 
 # --------------------------------------------------------------------------
@@ -1179,178 +1241,128 @@ FIXED_RULES = {'dilution_limit_policy': 'scale_with_dilution', 'limit_policy': '
                'statistics_basis': 'instrument_when_unfiltered'}
 DEFAULT_RULES = {f: getattr(core.RunSettings(), f) for f in RULE_FIELDS}
 
-NO_LIMITS_TEXT = ('<b>This run has no limit table.</b> All concentrations are calculated, but the results have no reporting limit, so none of '
-                  'them is shown as "&lt;", and the test for outlying replicates is not applied. The limits depend on your '
-                  'instrument and method. Add your own table to use them.')
+NO_LIMITS_TEXT = ('<b>You have not added any limits.</b> Plasmatti calculates all results, but it cannot show which ones are below the '
+                  'limit.')
 
 RULES_HELP = (
-    '## This page\n'
-    'These rules decide how every result is calculated. The defaults are already selected; change a rule only when '
-    'you have a reason to. Each option says in one sentence how it works, and the button "How it works" on each '
-    'question explains the method in full, with its formulas and a worked example.\n\n'
-    '## The questions in short\n'
-    '1. Standard correction: whether and how the readings are corrected with the blanks and the standards.\n'
-    '2. Outlying replicates: whether one disturbed replicate is removed, and by which rule.\n'
-    '3. Wavelength: how the wavelength of each element is chosen, with the calibration standards or with the check '
-    'standards.\n\n'
-    '## The limits (not a question)\n'
-    'The limit of each wavelength (LOQ) comes from your own limit table, in mg/L of the solution that was measured. '
-    'Without a limit table, the concentrations are calculated without reporting limits, and the test for outlying '
-    'replicates is not applied, because it is used only for results at or above the limit. Plasmatti converts it to the original sample in the same way as the result:\n'
-    '    liquid sample:   limit = LOQ × dilution\n'
-    '    solid sample:    limit (mg/kg) = LOQ (mg/L) × final volume (mL) ÷ mass (g) × dilution\n'
-    'A result below its limit is reported as "<limit". Example: LOQ 0.07 mg/L and a dilution of 10 give "<0.7" mg/L; '
-    'for a solid, 0.5 g made up to 50 mL gives 0.07 × 50 ÷ 0.5 = 7 mg/kg.\n\n'
-    '## The mean and SD (not a question)\n'
-    'The mean and SD of each measurement are the instrument\'s own, calculated from its unrounded readings (the '
-    'Mean and SD rows of the instrument file). When a replicate is removed, Plasmatti calculates them from the kept '
-    'replicates: x̄ = Σ x / n,  s = √( Σ (x − x̄)² / (n − 1) ).\n\n'
-    '## Buttons\n'
-    '"Use the defaults" selects the default of every question. A saved project keeps the rules it was made with.\n'
-    '"Add your limit table" is shown when a run has no limits. It reads a table (XLS, XLSX or CSV) with one row for each '
-    'wavelength and uses it for this run or for every run. "Save an empty table" writes such a table with the '
-    'wavelengths of this run, in which you fill in your limits.\n\n'
-    '## Good to know\n'
-    'The preference order and the limit of every wavelength come from the limit table. Wavelengths within 0.01 nm of '
-    'a table entry count as the same line. The demos use a built-in table with example values. These values are not '
-    'valid for your instrument, so Plasmatti does not use them for your runs. See docs/method_library.md in the '
-    'repository.\n'
-    'Every rule is written out with the numbers of this run in "Detailed explanations.docx" in the export.')
+    '## What to do here\n'
+    '1. Add your limit table if you have one.\n'
+    '2. Check the three questions. The defaults are already selected. Change them only if you have a reason.\n'
+    '3. Click Next.\n'
+    'Click "How it works" to see how a rule works, with an example and the formulas.\n'
+    '## The limits\n'
+    'The limit (LOQ) is the lowest concentration that you can measure well. It is different for each instrument and wavelength, so '
+    'Plasmatti does not know it. Your table needs one row for each wavelength, with the limit in mg/L of the measured solution. '
+    '"Save an empty table" makes a table with the wavelengths of this session. Fill in your limits and add the table with "Add my '
+    'limit table".\n'
+    'Plasmatti calculates the limit of each result in the same way as the result.\n'
+    '| liquid sample | limit = LOQ × dilution factor\n'
+    '| solid sample | limit (mg/kg) = LOQ (mg/L) × final volume (mL) / mass (g) × dilution factor\n'
+    'For example, the LOQ is 0.07 mg/L and the dilution factor is 10. The limit is 0.7 mg/L, and a lower result is written as <0.7.\n'
+    'Without limits, Plasmatti still calculates all results.\n'
+    '## The other buttons\n'
+    '| Change table | Use another limit table.\n'
+    '| Remove | Calculate without limits.\n'
+    '| Back to the defaults | Select the default answer of each question again.')
 
 
-def rules_summary(settings):
-    """One line for the Results page."""
-    corr = {'two_point': 'calibration line', 'single_standard': 'one standard, chosen by the size of the reading',
-            'candidates': 'one standard, asking when unclear',
-            'instrument': 'instrument results, no correction'}.get(settings.correction_model, settings.correction_model)
-    rep = 'all replicates kept' if not settings.auto_filter else core.replicate_test_name(settings.replicate_rule)
-    wav = {'calibration': 'wavelength by the calibration standards', 'percent': 'wavelength by the check standards, in %',
-           'mg_l': 'wavelength by the check standards, in mg/L'}.get(settings.channel_score, settings.channel_score)
-    if settings.relative_preference_tolerance != DEFAULT_RULES['relative_preference_tolerance']:
-        wav += f' (margin {100 * settings.relative_preference_tolerance:g} %)'
-    src = '' if settings.method_source == 'master' else "  ·  limits from the run's own method table"
-    return f'{corr}  ·  {rep}  ·  {wav}{src}  ·  results in {core.report_unit(settings)}'
-
-
+_G = {n: f'{core.grubbs_critical(n):.3f}' for n in (4, 5, 6, 7, 8, 9, 10)}
+_Q = {n: f'{core.DIXON_Q95[n]:.3f}' for n in (4, 5, 6, 7, 8, 9, 10)}
 RULE_DETAILS = {
-    'correction_model': ('How the standard correction works', (
-        '## Why a correction is needed\n'
-        'The instrument does not read a solution exactly, and its reading drifts during a run. Therefore two standards '
-        'of known concentration, a low one (L1, for example 1 mg/L) and a high one (L2, for example 20 mg/L), are '
-        'measured before and after the samples. Every sample is corrected with them.\n'
-        '## Steps done for the two options with a correction\n'
-        '1. The mean of the sample\'s replicates is x̄. The sample blank, interpolated at the sample\'s position i between '
-        'the sample blanks measured before (a) and after (b) the samples, is subtracted:\n'
-        '    B(i) = B(a) + (i − a) / (b − a) × (B(b) − B(a))        y = x̄ − B(i)\n'
-        '2. Each standard reading has its standard blank subtracted (S). Because the standard is measured before (p) '
-        'and after (q) the samples, its value at the sample\'s position is interpolated the same way. This removes the '
-        'drift:\n'
-        '    S(i) = S(p) + (i − p) / (q − p) × (S(q) − S(p))\n'
-        '## Calibration line through the blank, the low and the high standard (default)\n'
-        'The points (0, 0), (L1, S1(i)) and (L2, S2(i)) are joined by straight lines, and y is converted to the '
-        'concentration C on these lines:\n'
-        '    if y ≤ S1(i):   C = y × L1 / S1(i)                       (line through zero and the low standard)\n'
-        '    if y > S1(i):   C = L1 + (y − S1(i)) / a,   a = (S2(i) − S1(i)) / (L2 − L1)\n'
-        'The SD is divided by the slope of the part of the line that was used.\n'
-        'When the kept replicates lie on both sides of S1(i), each replicate is converted with its own line, and the '
-        'mean and SD are taken from these converted replicates (the result notes say so).\n'
-        'Example (the demo, Mineral water, Ca 317.933 axial): S1 = 1.0592, S2 = 20.224, y = 9.936. Then '
-        'a = (20.224 − 1.0592) / 19 = 1.00867 and C = 1 + (9.936 − 1.0592) / 1.00867 = 9.800 mg/L.\n'
-        'Both standards are used, the result changes smoothly with the reading, and nothing has to be decided by hand.\n'
-        '## One standard, chosen by the size of the reading\n'
-        'Only one standard is used. Its factor f tells how much it reads compared with its known value:\n'
-        '    f = S(i) / L        C = y / f\n'
-        'The low standard is used if the sample\'s mean reading x̄ is at most half the high standard\'s concentration '
-        '(T = 0.5 × L2, here 10 mg/L), otherwise the high one.\n'
-        'Same example: x̄ = 9.948 ≤ 10, so the low standard: f = 1.0592 / 1 and C = 9.936 / 1.0592 = 9.381 mg/L. '
-        'Spring water is just above: x̄ = 10.42 > 10, so the high standard: f = 20.259 / 20 = 1.0130 and '
-        'C = 10.408 / 1.0130 = 10.27 mg/L.\n'
-        'The demo made these two waters 9.80 and 10.25 mg/L. The calibration line gives 9.800 and 10.25; one standard '
-        'gives 9.381 and 10.27, because the low standard of this line reads 5 % high and the standard changes at '
-        '10 mg/L. Two samples on both sides of the switch point can differ by several per cent only because of the '
-        'switch. This is the reason the calibration line is the default.\n'
-        '## Instrument results with quality check (no correction)\n'
-        'The concentration from the instrument\'s own calibration is the result:   C = x̄. No blank is subtracted and no '
-        'standard is used for a correction. The blanks and the standards measured with the samples are only checked:\n'
-        '    †  a standard reads more than 10 % from its known value\n'
-        '    ‡  the sample blank reads more than the limit and more than 10 % of the result\n'
-        'A marked result may be biased. Use this option when the calibration is known to be good and stable. Two errors '
-        'stay in the results that the correction would remove: an error of the instrument\'s calibration, and what the '
-        'acid of the samples contains when it is less clean than the acid of the calibration.')),
-    'replicates': ('How outlying replicates are handled', (
-        '## Why\n'
-        'The instrument measures every solution several times (usually 3 to 5 replicates). Sometimes one reading is '
-        'disturbed, for example by a bubble. The result uses the mean of the replicates, so one bad reading can shift '
-        'it.\n'
-        '## Dixon\'s Q test, 95 %\n'
-        '1. The replicates are sorted from the smallest to the largest: x(1) ≤ x(2) ≤ x(3), up to x(n).\n'
-        '2. For the smallest and for the largest value, the gap to its nearest neighbour is divided by the total '
-        'spread; the one with the larger ratio is tested:\n'
-        '    Q = (x(n) − x(n−1)) / (x(n) − x(1))    or    Q = (x(2) − x(1)) / (x(n) − x(1))\n'
-        '3. If Q is larger than the 95 % table value, that replicate is an outlier and is removed:\n'
-        '    n = 4: 0.829   5: 0.710   6: 0.625   7: 0.568   8: 0.526   9: 0.493   10: 0.466\n'
-        '4. Only one test per result, only with 4 or more replicates (at least 3 are always kept), '
-        'and only when the result is above the limit (below the limit a removal could not change the reported "<limit").\n'
-        'Example (the demo, River water, Fe): 0.8595, 0.8617, 0.9677, 0.8662, 0.8640. Q = (0.9677 − 0.8662) / '
-        '(0.9677 − 0.8595) = 0.938 > 0.710, so 0.9677 is removed and the mean of the other four is 0.8629.\n'
-        'The table values (Rorabacher, Analytical Chemistry 63 (1991) 139) mean that a normal replicate is removed by '
-        'mistake in only about 5 cases out of 100.\n'
-        '## Grubbs\' test, 95 % (default)\n'
-        '1. The mean x̄ and the standard deviation s of the replicates are calculated.\n'
-        '2. The replicate farthest from the mean is the suspect: G = |suspect − x̄| / s.\n'
-        '3. If G is larger than the 95 % value, that replicate is an outlier and is removed:\n'
-        f'    n = 4: {core.grubbs_critical(4):.3f}   5: {core.grubbs_critical(5):.3f}   6: {core.grubbs_critical(6):.3f}   '
-        f'7: {core.grubbs_critical(7):.3f}   8: {core.grubbs_critical(8):.3f}   10: {core.grubbs_critical(10):.3f}\n'
-        '4. As for Dixon\'s test: one test per result, only with 4 or more replicates, and only above the limit.\n'
-        'Grubbs\' test is the test recommended in place of Dixon\'s by the Analytical Methods Committee '
-        '(AMC Technical Brief 69, 2015); the values follow Grubbs, Technometrics 11 (1969) 1.\n'
+    'correction_model': ('How are the results corrected?', (
+        'An instrument does not measure perfectly, and it changes a little during a session. Therefore, blanks and standards are '
+        'measured with the samples. A standard is a solution with a known concentration. Plasmatti uses them to correct the '
+        'samples.\n'
+        '## An example\n'
+        'The low standard contains 1 mg/L, and the instrument measures 1.10 mg/L. The high standard contains 20 mg/L, and the '
+        'instrument measures 21.0 mg/L. For a sample, the instrument measures 10.0 mg/L. The blank is zero.\n'
+        '## Calibration line (default)\n'
+        'Plasmatti draws a line through the blank, the low standard and the high standard. It uses this line to correct the sample. '
+        'The result of the example is 9.50 mg/L. All standards are used, so the results have no jump between low and high '
+        'concentrations.\n'
+        '## One standard\n'
+        'Plasmatti uses only one standard for each result. If the instrument measured at most half of the high standard, it uses the '
+        'low standard. Otherwise, it uses the high standard. In the example, the low standard reads 10 % too high, so the result is '
+        '10.0 / 1.10 = 9.09 mg/L.\n'
+        '## No correction\n'
+        'The result is the value of the instrument, 10.0 mg/L. The blank is not subtracted. Plasmatti still checks the blanks and the '
+        'standards, and it marks a result if a standard is more than 10 % wrong or if the sample blank is not close to zero.\n'
+        '## Changes during the session\n'
+        'If the blanks and standards were measured before and after the samples, Plasmatti also corrects the changes between them. A '
+        'sample close to the first standards is corrected mostly with the first standards. If they were measured only on one side of '
+        'the samples, Plasmatti uses these values for all samples and cannot correct the changes.\n'
+        'If there is only one standard concentration, the line goes through the blank and this standard.\n'
+        '## Formulas\n'
+        'i is the place of the sample in the session, a and b are the places of the blanks or standards before and after it, x̄ is the '
+        'mean of the replicates, L1 and L2 are the known concentrations of the low and the high standard.\n'
+        '| Sample blank at the sample | B(i) = B(a) + (i − a) / (b − a) × (B(b) − B(a))\n'
+        '| Sample without the blank | y = x̄ − B(i)\n'
+        '| Standard at the sample | S(i) = S(a) + (i − a) / (b − a) × (S(b) − S(a))\n'
+        'S is the reading of a standard after its own blank is subtracted. S1 belongs to L1, and S2 belongs to L2.\n'
+        '| Calibration line, y ≤ S1(i) | C = y × L1 / S1(i)\n'
+        '| Calibration line, y > S1(i) | C = L1 + (y − S1(i)) / m,   m = (S2(i) − S1(i)) / (L2 − L1)\n'
+        '| One standard | C = y × L / S(i),   with L1 if x̄ ≤ L2 / 2, otherwise with L2\n'
+        '| No correction | C = x̄\n'
+        'The standard deviation (SD) is corrected with the same line or standard. If the replicates of one sample lie on both sides of '
+        'S1(i), each replicate is corrected first, and then the mean and the SD are calculated.')),
+    'replicates': ('Are outlying replicates removed?', (
+        'The instrument measures each solution several times. These measurements are called replicates. Sometimes one of them is '
+        'wrong, for example because of a bubble. A test can find such a replicate, and Plasmatti removes it.\n'
+        '## An example\n'
+        'The replicates are 5.0, 5.1, 4.9, 5.0 and 5.8 mg/L. The mean is 5.16 mg/L. The last replicate is far from the others.\n'
+        "## Grubbs' test (default)\n"
+        'The test compares the distance from the mean with the standard deviation. For 5.8, the value is G = 1.75. The limit for 5 '
+        f'replicates is {_G[5]}, so 5.8 is removed. The mean of the others is 5.00 mg/L.\n'
+        "## Dixon's Q test\n"
+        'The test compares the distance to the nearest replicate with the distance between the smallest and the largest replicate. For '
+        f'5.8, the value is Q = 0.78. The limit for 5 replicates is {_Q[5]}, so 5.8 is removed.\n'
         '## Keep all replicates\n'
-        'No replicate is removed.\n'
-        '## In both cases\n'
-        'When a replicate was removed, the mean and SD are calculated from the remaining replicates. A result above '
-        f'the limit whose RSD after the blank is subtracted is above {core.CORRECTED_RSD_LIMIT:g} % is marked '
-        '"needs attention": at the limit of quantification (LOQ = 10 s) the RSD is about 10 %.')),
-    'channel_score': ('How the wavelength is chosen', (
-        '## Why\n'
-        'Every element is measured at several wavelengths, each viewed axially or radially. They do not perform equally '
-        'well in every run (interferences, intensity). Plasmatti uses, for each element, the wavelength that read the '
-        'standards best in this run. The standards can be the calibration standards or the check standards.\n'
+        'No replicate is removed. The mean of the example stays 5.16 mg/L.\n'
+        '## Rules for both tests\n'
+        'At most one replicate is removed from a result. A result needs at least 4 replicates for the test. If you added limits, only '
+        'results at or above the limit are tested, because a smaller result is written as "<" and its limit.\n'
+        'You can also choose the replicates of a result yourself in Step 5.\n'
+        '## Formulas\n'
+        'x̄ is the mean, s is the standard deviation (SD), and n is the number of replicates.\n'
+        '| Mean | x̄ = Σ x / n\n'
+        '| Standard deviation | s = √( Σ (x − x̄)² / (n − 1) )\n'
+        "| Grubbs' test | G = |x − x̄| / s,   for the replicate with the largest distance from the mean\n"
+        "| Dixon's Q test | Q = distance to the nearest replicate / (largest − smallest)\n"
+        'The replicate is removed if G or Q is larger than the value in the table (95 % confidence, two-sided).\n'
+        '| n | ' + ' | '.join(map(str, _G)) + '\n'
+        '| G | ' + ' | '.join(_G.values()) + '\n'
+        '| Q | ' + ' | '.join(_Q.values()) + '\n'
+        'If no replicate is removed, Plasmatti uses the mean and the SD of the instrument if the file contains them, because the '
+        'instrument uses more digits.\n'
+        "References: Grubbs' test, Grubbs, Technometrics 11 (1969) 1; Dixon's Q test, Rorabacher, Analytical Chemistry 63 (1991) 139.")),
+    'channel_score': ('How is the wavelength chosen?', (
+        'The instrument measures an element at one or more wavelengths. Plasmatti calculates how wrong the standards are at each '
+        'wavelength, and it uses the wavelength with the smallest average error for the results.\n'
+        '## An example\n'
+        'The standards contain 1, 5 and 20 mg/L. Wavelength A reads 1.02, 5.05 and 20.1 mg/L. The errors are 2, 1 and 0.5 %, and the '
+        'average is 1.2 %. Wavelength B reads 1.06, 5.10 and 20.2 mg/L, and its average error is 3.0 %. Plasmatti uses wavelength A.\n'
         '## Calibration standards (default)\n'
-        'The calibration standards (for example 1, 5 and 20 mg/L) are the ones the instrument made its calibration line '
-        'with. Each of them is read back on that line, and the average error is calculated, without the blank:\n'
-        '    error = (1/N) × Σ |read back − L| / L × 100\n'
-        'The wavelength with the smallest average error is used. Only wavelengths with all the calibration standards of '
-        'the element are compared, and wavelengths with a limit come first. A wavelength that has no value for more than '
-        'half of the samples (for example saturated) is not used when another one has values. The preference order is '
-        'not used.\n'
-        'Example: the 1, 5 and 20 mg/L standards are read back as 1.006, 5.027 and 19.993 mg/L. The errors are 0.63, 0.55 '
-        'and 0.04 %, and the average is 0.40 %.\n'
-        'Only the instrument database (.mdb) holds the calibration standards. For other files the check standards are '
-        'used, and the screen and the reports say so. The button "Choice of wavelengths" on the Results page shows '
-        'the numbers of every wavelength.\n'
-        '## Check standards\n'
-        'The check standards are the low and the high standard measured before and after the samples. The score of a '
-        'wavelength is calculated from them:\n'
-        'For the low and the high standard, before and after the samples (N = 4 readings), the difference between the '
-        'reading S (after the standard blank) and the known value L is averaged:\n'
-        '    in %:      score = (1/N) × Σ |S − L| / L × 100\n'
-        '    in mg/L:   score = (1/N) × Σ |S − L|\n'
-        'A smaller score is better. A wavelength without both standards gets no score and is not used.\n'
-        '## The choice with the check standards\n'
-        'Each wavelength has a preference from the limit table (1 = preferred, 2 = second choice). The best '
-        'preference-1 wavelength is used, unless its score is worse than the best preference-2 wavelength by more '
-        'than the margin m (default 10 %, set on this page):\n'
-        '    preference 2 is used if   score(best 1) > (1 + m/100) × score(best 2)\n'
-        'With the default margin, 1 + m/100 = 1.10. A margin of 0 % always takes the wavelength with the better score; '
-        'a larger margin keeps the preferred wavelength more often.\n'
-        'Example (the demo, Mg, default margin): Mg 285.213 axial (preference 1) 6.385 %, Mg 279.077 axial '
-        '(preference 2) 3.635 %. 6.385 > 1.10 × 3.635 = 3.998, so Mg 279.077 axial is used.\n'
-        '## Check standards in % or in mg/L\n'
-        'A reading 0.05 mg/L off at the 1 mg/L standard is 5 %; 0.4 mg/L off at the 20 mg/L standard is 2 %. In mg/L '
-        'the high standard would count eight times more (0.4 against 0.05), although the low one is relatively worse. '
-        'In % both standards count equally.\n'
-        'In the demo, Mg in mg/L: Mg 285.213 axial 0.265 mg/L, Mg 279.077 axial 0.485 mg/L, so the preferred line '
-        'is kept. The preferred line reads the low standard 9 % too high, which in mg/L is only 0.09 mg/L.')),
+        'These are the standards that the instrument used for its own calibration. Only some files contain them, for example the '
+        'database of WinLab32. For other files, Plasmatti uses the standards measured with the samples and tells you.\n'
+        '## Standards measured with the samples, error in %\n'
+        'These are the standards before and after the samples. The low and the high standard have the same weight.\n'
+        '## Standards measured with the samples, error in mg/L\n'
+        'The same standards are used, but the error is not divided by the concentration. Therefore, the high standard has more weight '
+        'than the low standard.\n'
+        '## Preferred wavelength\n'
+        'Your limit table can give each wavelength a priority. 1 is the preferred wavelength, and 2 is the second choice. When the '
+        'standards measured with the samples are used, Plasmatti keeps the preferred wavelength, unless the second choice is better by '
+        'more than the percentage on the page. The default is 10 %.\n'
+        '## Which wavelengths can be used?\n'
+        'A wavelength is used only if the instrument measured its standards. With the calibration standards, a wavelength without a value for more than '
+        'half of the samples is not used if another one has values.\n'
+        'You can also choose a wavelength yourself. Click "2. Questions" on the left and then "Wavelengths and limits".\n'
+        '## Formulas\n'
+        'L is the known concentration of a standard, S is its reading, and N is the number of readings.\n'
+        '| Error in % | (1 / N) × Σ |S − L| / L × 100\n'
+        '| Error in mg/L | (1 / N) × Σ |S − L|\n'
+        '| The second choice is used if | error(preferred) > (1 + p / 100) × error(second choice), p = percentage on the page\n'
+        'For the standards measured with the samples, the reading of the standard blank is subtracted from S.')),
 }
 
 
@@ -1367,37 +1379,41 @@ class RulesPanel(QWidget):
         self.option_buttons = {}
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        self.status = banner('', 'info')
+        self.status = banner('', 'info')               # only for a project that was saved with older rules
         outer.addWidget(self.status)
         self.limits_box = QFrame()
         self.limits_box.setObjectName('limitsBox')
-        self.limits_box.setStyleSheet('#limitsBox {background:#fff7ed; border:1px solid #fdba74; border-radius:6px;}')
         lv = QHBoxLayout(self.limits_box)
         self.limits_text = QLabel('')
         self.limits_text.setWordWrap(True)
         lv.addWidget(self.limits_text, 1)
-        self.limits_btn = QPushButton('Add your limit table')
-        self.limits_btn.setToolTip('An XLS, XLSX or CSV table with the limit of each wavelength')
+        self.limits_btn = QPushButton('Add my limit table')
+        self.limits_btn.setToolTip('An Excel or CSV table with the limit of each wavelength')
         self.empty_btn = QPushButton('Save an empty table')
-        self.empty_btn.setToolTip('A CSV file with the wavelengths of this run, in which you fill in your limits')
-        lv.addWidget(self.limits_btn)
-        lv.addWidget(self.empty_btn)
+        self.empty_btn.setToolTip('A table with the wavelengths of this session, in which you fill in your limits')
+        self.remove_btn = QPushButton('Remove')
+        self.remove_btn.setToolTip('Calculate without limits')
+        for b in (self.limits_btn, self.empty_btn, self.remove_btn):
+            lv.addWidget(b)
         self.limits_btn.clicked.connect(self.add_limits)
         self.empty_btn.clicked.connect(self.save_empty_table)
+        self.remove_btn.clicked.connect(self.remove_limits)
         outer.addWidget(self.limits_box)
-        row = QHBoxLayout()
-        self.defaults_btn = QPushButton('Use the defaults')
-        row.addWidget(self.defaults_btn)
-        row.addStretch(1)
-        outer.addLayout(row)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         body = QWidget()
-        self.grid = QGridLayout(body)
-        self.grid.setContentsMargins(0, 4, 4, 4)
-        self.grid.setHorizontalSpacing(10)
-        self.grid.setVerticalSpacing(10)
+        bv = QVBoxLayout(body)
+        bv.setContentsMargins(0, 2, 4, 4)
+        self.grid = QVBoxLayout()                       # one question below the other
+        self.grid.setSpacing(9)
+        bv.addLayout(self.grid)
+        row = QHBoxLayout()
+        self.defaults_btn = QPushButton('Back to the defaults')
+        row.addWidget(self.defaults_btn)
+        row.addStretch(1)
+        bv.addLayout(row)
+        bv.addStretch(1)
         scroll.setWidget(body)
         outer.addWidget(scroll, 1)
         self.cards = {}
@@ -1405,47 +1421,27 @@ class RulesPanel(QWidget):
 
     # -- layout --
     def _options(self, st):
-        corr = [('two_point', 'Calibration line through the blank, the low and the high standard',
-                 'Default. The blank (zero), the low standard and the high standard are joined by straight lines, and '
-                 "each sample's reading is converted to a concentration on these lines."),
-                ('single_standard', 'One standard, chosen by the size of the reading',
-                 'Each sample is corrected with one standard only: the low standard if the sample reads at most half '
-                 "the high standard's concentration, otherwise the high standard. The result is the reading divided by "
-                 'how much that standard read compared with its known value.'),
-                ('instrument', 'Instrument results with quality check (no correction)',
-                 "The instrument's results are used as they are. The blanks and the standards measured with the samples "
-                 'are only checked: a result is marked when a standard is more than 10 % off or the sample blank is not '
-                 'close to zero.')]
+        corr = [('two_point', 'Calibration line (default)', 'The blank, the low standard and the high standard are used together.'),
+                ('single_standard', 'One standard',
+                 'Low results are corrected with the low standard, and high results with the high standard.'),
+                ('instrument', 'No correction',
+                 'The results of the instrument are used as they are. The blanks and standards are only checked.')]
         if st.correction_model == 'candidates':
-            corr.append(('candidates', 'One standard, Plasmatti asks when unclear',
-                         'The result is calculated with both standards. If both results are in range for their own '
-                         'standard, Plasmatti asks you which standard to use.'))
-        cards = [
+            corr.append(('candidates', 'One standard, and Plasmatti asks you', 'Plasmatti asks which standard to use when both are possible.'))
+        return [
             ('correction_model', 'Are the results corrected with the blanks and standards?', corr),
-            ('replicates', 'What happens to outlying replicates?', [
-                ('grubbs', "Grubbs' test (95 %), only for results at or above the limit",
-                 'Default. The replicate farthest from the mean is tested: its distance from the mean divided by the '
-                 'standard deviation of all replicates. If this is larger than the 95 % value, that replicate is '
-                 'removed. One test per result.'),
-                ('dixon', "Dixon's Q test (95 %), only for results at or above the limit",
-                 'The most extreme replicate is tested: its distance to the nearest replicate divided by the spread of '
-                 'all replicates. If this is larger than the 95 % table value, that replicate is removed. One test per '
-                 'result.'),
+            ('replicates', 'Are outlying replicates removed?', [
+                ('grubbs', "Grubbs' test, 95 % (default)", 'One replicate is removed if it is too far from the mean.'),
+                ('dixon', "Dixon's Q test, 95 %", 'One replicate is removed if it is too far from the nearest replicate.'),
                 ('off', 'Keep all replicates', 'No replicate is removed.')]),
             ('channel_score', 'How is the wavelength chosen?', [
-                ('calibration', 'Calibration standards',
-                 'Default. The standards of the instrument\'s calibration are read back on the calibration line of each '
-                 'wavelength. The wavelength with the smallest average error in % is used. This needs the instrument '
-                 'database (.mdb); for other files the check standards are used.'),
-                ('percent', 'Check standards, error in %',
-                 'For each wavelength, how far the standards measured before and after the samples read from their known '
-                 'values is averaged in percent. The wavelength with the smallest average is used, but the preferred '
-                 'wavelength (preference 1) is kept unless it is worse than the best second choice by more than the '
-                 'margin below.'),
-                ('mg_l', 'Check standards, error in mg/L',
-                 'The same, but the errors are averaged in mg/L, so the high standard counts more than the low one.')]),
+                ('calibration', 'Calibration standards (default)',
+                 'The wavelength with the smallest error in the calibration of the instrument is used.'),
+                ('percent', 'Standards measured with the samples, error in %',
+                 'The wavelength with the smallest error for these standards is used.'),
+                ('mg_l', 'Standards measured with the samples, error in mg/L',
+                 'The same, but the high standard counts more than the low one.')]),
         ]
-        return cards
 
     def _build(self, st):
         while self.grid.count():
@@ -1467,37 +1463,53 @@ class RulesPanel(QWidget):
                 head.addWidget(more, 0, Qt.AlignTop)
                 v.insertLayout(0, head)
                 frame.how_btn = more
+            note_label = QLabel('')
+            note_label.setWordWrap(True)
+            note_label.hide()
+            v.addWidget(note_label)
+            if key == 'replicates':
+                note_label.setText('The tests are used only for results at or above the limit.' if methods.has_limits(self.project) else
+                                   'With limits, the tests are used only for results at or above the limit.')
+                note_label.show()
+            elif key == 'channel_score':
+                note_label.setText('This file has no calibration standards, so Plasmatti uses the standards measured with the samples '
+                                   '(error in %).')
+                note_label.setStyleSheet('color:#8A4B08;')
+                self.wavelength_note = note_label
             group = QButtonGroup(frame)
-            for value, text, note in options:
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(18)
+            grid.setVerticalSpacing(5)
+            grid.setColumnMinimumWidth(0, 340)
+            grid.setColumnStretch(1, 1)
+            for line, (value, text, note) in enumerate(options):
                 radio = QRadioButton(text)
                 radio.setProperty('value', value)
                 group.addButton(radio)
-                v.addWidget(radio)
-                if note:
-                    hint = QLabel(note)
-                    hint.setWordWrap(True)
-                    hint.setStyleSheet('color:#475569; font-size:13px; margin-left:24px;')
-                    v.addWidget(hint)
+                hint = QLabel(note)
+                hint.setWordWrap(True)
+                hint.setStyleSheet('color:#475569;')
+                grid.addWidget(radio, line, 0)
+                grid.addWidget(hint, line, 1)
                 self.option_buttons[(key, value)] = radio
-            if key == 'channel_score':              # the margin for keeping the preferred wavelength
-                row = QHBoxLayout()
-                row.addWidget(QLabel('Margin for keeping the preferred wavelength (check standards):'))
+            v.addLayout(grid)
+            if key == 'channel_score':              # only when the limit table gives priorities
+                self.margin_row = QWidget()
+                row = QHBoxLayout(self.margin_row)
+                row.setContentsMargins(0, 0, 0, 0)
+                row.addWidget(QLabel('Keep the preferred wavelength, unless another one is better by more than'))
                 self.margin_box = QSpinBox()
                 self.margin_box.setRange(0, 100)
                 self.margin_box.setSingleStep(5)
                 self.margin_box.setSuffix(' %')
-                self.margin_box.setToolTip('The preferred wavelength is kept unless its score is worse than the best '
-                                           'second choice by more than this. Default 10 %.')
                 self.margin_box.valueChanged.connect(lambda _=0: self._changed())
                 row.addWidget(self.margin_box)
                 row.addStretch(1)
-                v.addLayout(row)
-            v.addStretch(1)
+                v.addWidget(self.margin_row)
             group.buttonToggled.connect(self._toggled)      # a bound slot: disconnected when the panel is deleted
             self.groups[key] = group
             self.cards[key] = frame
-            self.grid.addWidget(frame, n // 2, n % 2)
-        self.grid.setRowStretch(self.grid.rowCount(), 1)
+            self.grid.addWidget(frame)
 
     def _toggled(self, button, on):
         if on:
@@ -1510,8 +1522,7 @@ class RulesPanel(QWidget):
 
     def load(self, project):
         self.project = project
-        self.limits_box.setVisible(not methods.has_limits(project))
-        self.limits_text.setText(NO_LIMITS_TEXT)
+        self._show_limits()
         self._build(project.settings)
         self.loaded = self.rules_of(project.settings)
         self.old_limits = any(getattr(project.settings, k) != FIXED_RULES[k]
@@ -1520,9 +1531,28 @@ class RulesPanel(QWidget):
         self.set_rules(dict(self.loaded))
 
     # -- the limit table of the user --
+    def _show_limits(self):
+        """The box above the questions: no limits yet, or the table that they come from."""
+        limits, table = methods.has_limits(self.project), methods.limit_table_file(self.project)
+        self.limits_box.setHidden(limits and methods.of_demo(self.project))
+        if not limits:
+            text = NO_LIMITS_TEXT
+        elif table:
+            text = f'Your limits come from the table {html.escape(table)}.'
+        elif self.project.settings.method_source != 'master':
+            text = 'The limits come from the method of this session.'
+        else:
+            text = 'Your limits come from your own table.'
+        self.limits_text.setText(text)
+        self.limits_btn.setText('Change table' if limits else 'Add my limit table')
+        self.empty_btn.setVisible(not limits)
+        self.remove_btn.setVisible(limits)
+        self.limits_box.setStyleSheet('#limitsBox {background:%s; border:1px solid %s; border-radius:6px;}'
+                                      % (('#ffffff', '#cfe0f0') if limits else ('#fff7ed', '#fdba74')))
+
     def add_limits(self):
-        """Read the user's limit table and use it for this run or for every run."""
-        path, _ = QFileDialog.getOpenFileName(self, 'Your limit table', '', 'Limit tables (*.csv *.xlsx *.xls)')
+        """Read the user's limit table and use it for this session or always."""
+        path, _ = QFileDialog.getOpenFileName(self, 'Add my limit table', '', 'Tables (*.csv *.xlsx *.xls)')
         if not path:
             return
         try:
@@ -1530,27 +1560,49 @@ class RulesPanel(QWidget):
             found = [c for c in methods.master_channels(self.project.channels, methods.master_record(library)).values()
                      if c.dl_mg_l is not None or c.dl_mg_kg is not None]
             if not found:
-                raise ValueError('No wavelength of this run has a limit in this table. "Save an empty table" gives a table with the '
-                                 'wavelengths of this run, in which you can fill in your limits.')
-            text = f'The table has a limit for {len(found)} of the {len(self.project.channels)} wavelengths of this run.'
-            every = False
-            if not methods.own_library_file().is_file():
-                answer = ui.ask3(self, 'Your limit table', text + '\n\nUse this table for every run, or only for this run?',
-                                 yes='Every run', no='Only this run')
-                if answer == 'cancel':
-                    return
-                every = answer == 'yes'
+                raise ValueError('None of the wavelengths in this session is in the table. Click "Save an empty table" to get a table with '
+                                 'the right wavelengths.')
+            answer = ui.ask3(self, 'Your limit table', f'The table has limits for {len(found)} of the {len(self.project.channels)} '
+                             'wavelengths in this session. Do you want to use it only now or always?', yes='Only for this session', no='Always')
+            if answer == 'cancel':
+                return
+            always = answer == 'no'
             rules = self.rules()
             draft = copy.deepcopy(self.project)
             importers.apply_method_source(draft, library)
             draft.decision_log.append({'action': 'limit_table_added', 'time': core.utc_now(), 'file': Path(path).name,
-                                       'sha256': core.checksum(path), 'used_for': 'every run' if every else 'this run'})
-            if every:
+                                       'sha256': core.checksum(path), 'used_for': 'every run' if always else 'this run'})
+            if always:
+                methods.put_away_library()
                 methods.make_library(path)
                 identification.forget_library()
         except Exception as exc:
-            ui.warn(self, 'Limit table not used', exc)
+            ui.warn(self, f'Plasmatti cannot use {Path(path).name}', exc)
             return
+        self.load(draft)
+        self.set_rules(rules)
+        self.limits_added.emit()
+
+    def remove_limits(self):
+        """Calculate this session, or every session, without limits. The table of the user itself is not changed."""
+        always = False
+        if methods.own_library_file().is_file():
+            answer = ui.ask3(self, 'Remove the limits', 'Do you want to remove the limits only now or always?',
+                             yes='Only for this session', no='Always')
+            if answer == 'cancel':
+                return
+            always = answer == 'no'
+        rules = self.rules()
+        draft = copy.deepcopy(self.project)
+        methods.apply_no_table(draft, draft.method_recognition, {'label': core.method_name(draft.settings)})
+        draft.decision_log.append({'action': 'limit_table_removed', 'time': core.utc_now(), 'used_for': 'every run' if always else 'this run'})
+        if always:
+            try:
+                methods.put_away_library()
+            except OSError as exc:
+                ui.warn(self, 'The table was not removed', exc)
+                return
+            identification.forget_library()
         self.load(draft)
         self.set_rules(rules)
         self.limits_added.emit()
@@ -1563,7 +1615,7 @@ class RulesPanel(QWidget):
         try:
             core.export_method_template(path, {ch: core.ChannelSetting(ch, limit_kind='LOQ') for ch in self.project.channels})
         except OSError as exc:
-            ui.warn(self, 'Table not saved', exc)
+            ui.warn(self, 'The table was not saved', exc)
 
     def set_rules(self, rules):
         self._loading = True
@@ -1605,7 +1657,7 @@ class RulesPanel(QWidget):
 
     def changed_from_defaults(self):
         rules = self.rules()
-        names = {'correction_model': 'standard correction', 'channel_score': 'wavelength choice'}
+        names = {'correction_model': 'correction', 'channel_score': 'choice of the wavelength'}
         out = []
         if (rules['auto_filter'], rules['replicate_rule']) != (DEFAULT_RULES['auto_filter'], DEFAULT_RULES['replicate_rule']):
             out.append('outlying replicates')
@@ -1613,30 +1665,28 @@ class RulesPanel(QWidget):
             if key in self.groups and rules[key] != DEFAULT_RULES[key]:
                 out.append(label)
         if rules.get('relative_preference_tolerance') != DEFAULT_RULES['relative_preference_tolerance']:
-            out.append('margin for keeping the preferred wavelength')
+            out.append('preferred wavelength')
         return out
 
     def _changed(self):
         if getattr(self, '_loading', False) or self.project is None:
             return
-        diff = self.changed_from_defaults()
+        self.defaults_btn.setEnabled(bool(self.changed_from_defaults()))
         rules = self.rules()
-        if not diff:
-            text, tone = 'The defaults are selected. Click Next to calculate the results.', 'ok'
-        else:
-            text, tone = 'Changed from the defaults: ' + ', '.join(diff) + '.', 'info'
-        if rules.get('channel_score') == 'calibration' and not (self.project.extra_fields or {}).get(core.READBACK_KEY):
-            text += ' This file has no calibration standards, so the wavelengths are chosen with the check standards.'
+        readback = bool((self.project.extra_fields or {}).get(core.READBACK_KEY))
+        calibration = rules.get('channel_score') == 'calibration'
+        self.wavelength_note.setVisible(calibration and not readback)
+        orders = {c.preference_order for c in self.project.channels.values()}
+        self.margin_row.setVisible({1, 2} <= orders and not (calibration and readback))
+        text = []
         if self.loaded != {k: rules[k] for k in self.loaded} and self.loaded != DEFAULT_RULES:
-            text += ' (This project was saved with other rules; they were changed here.)'
+            text.append('This project was saved with other rules, and you changed them now.')
         if getattr(self, 'old_statistics', False):
-            text += (' This project was saved with the mean and SD calculated from the rounded replicates; the '
-                     "instrument's own mean and SD are now used.")
+            text.append('This project was saved with the mean and SD of the rounded replicates. Now the mean and SD of the instrument are used.')
         if getattr(self, 'old_limits', False):
-            text += (' This project was saved with an older limit rule; the limits are now calculated from the '
-                     "dilution (and, for solid samples, from each sample's mass and volume).")
-        self.status.setText(text)
-        set_tone(self.status, tone)
+            text.append('This project was saved with an older rule for the limits. Now each limit is calculated in the same way as the result.')
+        self.status.setText(' '.join(text))
+        self.status.setVisible(bool(text))
         self.changed.emit()
 
     def commit(self):
@@ -1655,63 +1705,38 @@ class RulesPanel(QWidget):
         return draft
 
 
-class RulesDialog(QDialog):
-    """The calculation rules in a window of their own (the "Calculation rules" button on the Results page)."""
-    def __init__(self, project, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle('Calculation rules')
-        self.resize(1200, 760)
-        v = QVBoxLayout(self)
-        help_row(v, self, 'Choose how the results are calculated. The results are calculated again.', 'Calculation rules help',
-                 RULES_HELP)
-        self.panel = RulesPanel()
-        self.panel.load(project)
-        v.addWidget(self.panel, 1)
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        v.addWidget(buttons)
-        buttons.accepted.connect(self.ok)
-        buttons.rejected.connect(self.reject)
-        self.project = None
-
-    def ok(self):
-        try:
-            self.project = self.panel.commit()
-            self.accept()
-        except Exception as exc:
-            ui.warn(self, 'Rules not changed', exc)
-
-
 # --------------------------------------------------------------------------
 # Standard composition editor (no JSON)
 # --------------------------------------------------------------------------
 
 class CompositionEditor(QWidget):
-    """Standard selector + element / expected-concentration table.
-
-    The expected concentration of each element at THIS vial is shown and
-    editable; internally it becomes level x multiplier (multiplier =
-    expected / prepared level). Elements not listed are not in the standard.
-    """
+    """What a standard contains: a table with the elements and their concentrations in this solution. The box above the
+    table fills in the same concentration for all elements. A saved standard fills in the whole table."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.library = methods.load_library()
+        self.default = None                 # filled in for a new element (the concentration in the name), if any
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         grid = QGridLayout()
         self.group = QComboBox()
-        self.group.addItem('Elements listed below (single-element or custom mixture)', None)
+        self.group.addItem('Not one of my saved standards', None)
         for g in self.library.get('standard_groups', []):
-            self.group.addItem(f'{g["name"]} (documented: {len(g["elements"])} elements)', g)
+            self.group.addItem(g['name'], g)
+        self.group_label = QLabel('Saved standard')
+        saved = self.group.count() > 1
+        self.group.setVisible(saved)
+        self.group_label.setVisible(saved)
         self.level = QLineEdit()
-        self.level.setPlaceholderText('e.g. 1 or 20')
-        grid.addWidget(QLabel('Standard / mixture:'), 0, 0)
+        self.level.setPlaceholderText('Optional, for example 1')
+        grid.addWidget(self.group_label, 0, 0)
         grid.addWidget(self.group, 0, 1)
-        grid.addWidget(QLabel('Prepared level on the vial label (mg/L):'), 1, 0)
+        grid.addWidget(QLabel('Same concentration for all elements (mg/L)'), 1, 0)
         grid.addWidget(self.level, 1, 1)
         v.addLayout(grid)
         self.table = QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels(['Element', 'Expected concentration in this vial (mg/L)'])
+        self.table.setHorizontalHeaderLabels(['Element', 'Concentration (mg/L)'])
         table_setup(self.table, stretch_cols=(1,), minimum_height=160)
         v.addWidget(self.table)
         row = QHBoxLayout()
@@ -1721,25 +1746,24 @@ class CompositionEditor(QWidget):
         row.addWidget(self.del_btn)
         row.addStretch(1)
         v.addLayout(row)
-        self.add_btn.clicked.connect(self.add_row)
+        self.add_btn.clicked.connect(lambda *_: self.add_row())
         self.del_btn.clicked.connect(lambda: self.table.removeRow(self.table.currentRow()) if self.table.currentRow() >= 0 else None)
         self.group.currentIndexChanged.connect(self.fill_from_group)
-        self.level.editingFinished.connect(self.rescale)
-        self._last_level = None
+        self.level.editingFinished.connect(self.fill_all)
 
     def set_values(self, level, elements_text, multipliers):
-        self.level.setText(numeric_text(level))
-        self._last_level = level
+        """Show a standard: its elements with their real concentrations. Without elements, `level` (the concentration in
+        the name) is filled in for every element that is added."""
+        self.default = level
+        self.level.clear()
         self.table.setRowCount(0)
         if elements_text and elements_text not in ('?', '*'):
             for el in [x for x in elements_text.replace('+', ',').replace(';', ',').split(',') if x.strip()]:
                 el = el.strip()
-                expected = (level or 0) * multipliers.get(el, 1.0) if level else None
-                self.add_row(el, expected)
+                self.add_row(el, level * multipliers.get(el, 1.0) if level else None)
 
     def select_group_for(self, label):
-        """Show the documented mixture matching ``label`` (display only; values unchanged)."""
-        pass
+        """Show the saved standard that fits ``label`` (display only; the values do not change)."""
         m = importers.STANDARD_LEVEL_RE.search(str(label))
         hits = importers.standard_group_matches(str(label)[:m.start()] if m else str(label), self.library)
         if len(hits) == 1:
@@ -1753,73 +1777,70 @@ class CompositionEditor(QWidget):
         i = self.table.rowCount()
         self.table.insertRow(i)
         self.table.setItem(i, 0, QTableWidgetItem(element if isinstance(element, str) else ''))
-        self.table.setItem(i, 1, QTableWidgetItem(numeric_text(expected)))
+        self.table.setItem(i, 1, QTableWidgetItem(numeric_text(expected if expected is not None else self.default)))
 
     def fill_from_group(self, *_):
         g = self.group.currentData()
         if not g:
             return
-        try:
-            level = parse_cell(self.level.text(), 'Prepared level')
-        except ValueError:
-            level = None
         self.table.setRowCount(0)
         for el in g['elements']:
             mult = g.get('nominal_multipliers', {}).get(el, 1.0)
-            self.add_row(el, level * mult if level else None)
+            self.add_row(el, self.default * mult if self.default else None)
 
-    def rescale(self):
+    def fill_all(self):
+        """The same concentration for all elements in the table, and for the ones that are added later."""
         try:
-            new = parse_cell(self.level.text(), 'Prepared level')
+            value = parse_cell(self.level.text(), 'The concentration')
         except ValueError:
             return
-        old = self._last_level
-        if new and old:
-            for i in range(self.table.rowCount()):
-                item = self.table.item(i, 1)
-                try:
-                    val = parse_cell(item.text() if item else '', 'expected')
-                except ValueError:
-                    continue
-                if val is not None:
-                    item.setText(numeric_text(val * new / old))
-        elif new and not old:
-            for i in range(self.table.rowCount()):
-                item = self.table.item(i, 1)
-                if item is not None and not item.text().strip():
-                    item.setText(numeric_text(new))
-        self._last_level = new
+        if not value:
+            return
+        self.default = value
+        for i in range(self.table.rowCount()):
+            self.table.setItem(i, 1, QTableWidgetItem(numeric_text(value)))
 
-    def values(self):
-        """(level, 'Ca,Fe', {element: multiplier}) or ValueError."""
-        level = parse_cell(self.level.text(), 'Prepared level')
-        if level is None or level <= 0:
-            raise ValueError('Enter the prepared level written on the vial (mg/L).')
-        elements, mult = [], {}
+    def concentrations(self):
+        """{element: concentration in mg/L} or ValueError."""
+        out = {}
         for i in range(self.table.rowCount()):
             el = (self.table.item(i, 0).text() if self.table.item(i, 0) else '').strip()
             if not el:
                 continue
             el = el[:1].upper() + el[1:].lower()
             if el not in identification.ELEMENTS:
-                raise ValueError(f'"{el}" is not a chemical element symbol.')
-            if el in elements:
-                raise ValueError(f'{el} is listed twice.')
-            expected = parse_cell(self.table.item(i, 1).text() if self.table.item(i, 1) else '', f'{el} expected concentration')
-            if expected is None or expected <= 0:
-                raise ValueError(f'{el}: enter the expected concentration in this vial (mg/L).')
-            elements.append(el)
-            ratio = expected / level
-            if abs(ratio - 1) > 1e-12:
-                mult[el] = ratio
-        if not elements:
-            raise ValueError('List at least one element contained in this standard.')
-        return level, ','.join(elements), mult
+                raise ValueError(f'"{el}" is not the symbol of an element.')
+            if el in out:
+                raise ValueError(f'{el} is in the table twice.')
+            value = parse_cell(self.table.item(i, 1).text() if self.table.item(i, 1) else '', f'The concentration of {el}')
+            if value is None or value <= 0:
+                raise ValueError(f'Enter the concentration of {el}.')
+            out[el] = value
+        if not out:
+            raise ValueError('Add at least one element of this standard.')
+        return out
+
+    def values(self, base=None):
+        """(level, 'Ca,Fe', {element: multiplier}) or ValueError; level x multiplier is the concentration. `base` is the
+        concentration in the name when the answer is used for several concentrations of the same standard."""
+        found = self.concentrations()
+        if base is None:
+            same = set(found.values())
+            base = same.pop() if len(same) == 1 else 1.0          # 1.0: the multipliers are the concentrations, exactly
+        return base, ','.join(found), {el: c / base for el, c in found.items() if abs(c / base - 1) > 1e-12}
 
 
 # --------------------------------------------------------------------------
 # Identification dialogs
 # --------------------------------------------------------------------------
+
+def _save_buttons(save, cancel='Cancel'):
+    """The two buttons of a window: the first one says what it saves."""
+    buttons = QDialogButtonBox()
+    buttons.addButton(save, QDialogButtonBox.AcceptRole).setDefault(True)
+    buttons.addButton(cancel, QDialogButtonBox.RejectRole)
+    return buttons
+
 
 class IdentifyDialog(QDialog):
     """Confirm or correct ONE measurement. Commits into a draft project copy."""
@@ -1830,26 +1851,24 @@ class IdentifyDialog(QDialog):
         self.project = copy.deepcopy(project)
         self.sequence = sequence
         a = self.project.assignments[sequence]
-        self.setWindowTitle(f'Identify measurement {sequence} (position {a.position})' if a.position is not None else f'Identify measurement {sequence}')
+        self.setWindowTitle(identification.question_with_name(self.project, sequence, 'What is this solution?'))
         records = identification.grouped_readings(self.project)[sequence]
         names = list(dict.fromkeys([a.sample_id] + [r.sample_id for r in records]
                                    + [r.mapped_sample_id for r in records if r.mapped_sample_id]))
         v = QVBoxLayout(self)
         if question:
             v.addWidget(question_banner(self, question))
-        intro = QLabel(f'Measurement {sequence}, position {a.position}. Your answer is saved with the project.')
-        intro.setWordWrap(True)
-        v.addWidget(intro)
         grid = QGridLayout()
         self.name = QComboBox()
         self.name.addItems(names)
         self.name.setEditable(True)
         self.role = QComboBox()
-        self.role.addItems(core.ROLES)
-        self.role.setCurrentText(a.role)
-        grid.addWidget(QLabel('Identity to use:'), 0, 0)
+        for role in core.ROLES:
+            self.role.addItem(role_name(role), role)
+        self.role.setCurrentIndex(self.role.findData(a.role))
+        grid.addWidget(QLabel('Name'), 0, 0)
         grid.addWidget(self.name, 0, 1)
-        grid.addWidget(QLabel('Measurement role:'), 1, 0)
+        grid.addWidget(QLabel('Type of solution'), 1, 0)
         grid.addWidget(self.role, 1, 1)
         v.addLayout(grid)
         self.composition = CompositionEditor()
@@ -1857,17 +1876,14 @@ class IdentifyDialog(QDialog):
                                     a.standard_element, a.standard_multipliers)
         self.composition.select_group_for(a.sample_id)
         v.addWidget(self.composition)
-        self.known = QPushButton('Fill from library')
-        v.addWidget(self.known)
         self.reason = QLineEdit()
-        self.reason.setPlaceholderText('Note (optional), for example when the standard was prepared')
+        self.reason.setPlaceholderText('Note (optional)')
         v.addWidget(self.reason)
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons = _save_buttons('Save answer')
         v.addWidget(buttons)
         buttons.accepted.connect(self.apply)
         buttons.rejected.connect(self.reject)
-        self.role.currentTextChanged.connect(self.toggle)
-        self.known.clicked.connect(self.fill_known)
+        self.role.currentIndexChanged.connect(self.toggle)
         self.toggle()
 
     @staticmethod
@@ -1879,17 +1895,7 @@ class IdentifyDialog(QDialog):
             return None
 
     def toggle(self, *_):
-        on = self.role.currentText() == 'Standard'
-        self.composition.setVisible(on)
-        self.known.setVisible(on)
-
-    def fill_known(self):
-        scope, mult, _ = importers.standard_scope(self.name.currentText(), methods.load_library())
-        if scope == '?':
-            ui.info(self, 'Unknown standard', 'This standard is not in the library. Enter the elements it contains and their concentration.')
-            return
-        level = self._label_level(self.name.currentText())
-        self.composition.set_values(level, scope, mult)
+        self.composition.setVisible(self.role.currentData() == 'Standard')
 
     def apply(self):
         try:
@@ -1897,7 +1903,7 @@ class IdentifyDialog(QDialog):
             old_role = a.role
             updated = copy.deepcopy(a)
             updated.sample_id = self.name.currentText().strip()
-            updated.role = self.role.currentText()
+            updated.role = self.role.currentData()
             updated.standard_level, updated.standard_element, updated.standard_multipliers = None, '?', {}
             updated.scope_source = 'Analyst-confirmed identification'
             if updated.role == 'Standard':
@@ -1916,7 +1922,7 @@ class IdentifyDialog(QDialog):
             self.project = draft
             self.accept()
         except (ValueError, TypeError) as exc:
-            ui.warn(self, 'Check identification', exc)
+            ui.warn(self, 'Please check your answer', exc)
 
 
 class GroupStandardDialog(QDialog):
@@ -1924,94 +1930,125 @@ class GroupStandardDialog(QDialog):
 
     def __init__(self, project, sequences, parent=None, question=''):
         super().__init__(parent)
-        self.setWindowTitle('Identify a standard')
+        self.setWindowTitle(question.split('\n', 1)[0] or 'What does this standard contain?')
         self.setMinimumWidth(720)
         self.project = copy.deepcopy(project)
         self.sequences = list(sequences)
         v = QVBoxLayout(self)
         if question:
-            v.addWidget(question_banner(self, question))
+            v.addWidget(question_banner(self, question.split('\n', 1)[0] + '\nYour answer is used for these measurements.'))
         listing = QTableWidget(0, 4)
-        listing.setHorizontalHeaderLabels(['Sequence', 'Label', 'Prepared level (from label)', 'Position in run'])
+        listing.setHorizontalHeaderLabels(['Measurement', 'Name', 'Concentration (mg/L)', 'Measured'])
         table_setup(listing, stretch_cols=(1,), minimum_height=120)
         samples = sorted(a.sequence for a in self.project.assignments.values() if a.role == 'Sample')
         for s in self.sequences:
             a = self.project.assignments[s]
             i = listing.rowCount()
             listing.insertRow(i)
-            where = 'before samples' if samples and s < samples[0] else 'after samples' if samples and s > samples[-1] else ''
+            where = 'before the samples' if samples and s < samples[0] else 'after the samples' if samples and s > samples[-1] else ''
             for c, val in enumerate((s, a.sample_id, numeric_text(IdentifyDialog._label_level(a.sample_id)), where)):
                 listing.setItem(i, c, readonly(val))
-        v.addWidget(QLabel('The same composition is saved for these measurements.'))
         v.addWidget(listing)
         self.composition = CompositionEditor()
         first = self.project.assignments[self.sequences[0]]
-        self.composition.set_values(IdentifyDialog._label_level(first.sample_id), '', {})
-        self.composition.level.setToolTip('Used to express the expected concentrations below; '
-                                          'each measurement then uses the level on its own label.')
+        self.base = IdentifyDialog._label_level(first.sample_id)
+        self.composition.set_values(self.base, '', {})
+        line = QLabel(f'Enter the elements and their concentrations in "{first.sample_id}". Plasmatti calculates the other '
+                      'concentrations from the names.')
+        line.setWordWrap(True)
+        v.addWidget(line)
         v.addWidget(self.composition)
         self.reason = QLineEdit()
-        self.reason.setPlaceholderText('Note (optional), for example when the standard was prepared')
+        self.reason.setPlaceholderText('Note (optional)')
         v.addWidget(self.reason)
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons = _save_buttons('Save answer')
         v.addWidget(buttons)
         buttons.accepted.connect(self.apply)
         buttons.rejected.connect(self.reject)
 
     def apply(self):
         try:
-            level, elements, mult = self.composition.values()
+            _, elements, mult = self.composition.values(self.base)
             draft = copy.deepcopy(self.project)
             identification.remember_group_standard(draft, self.sequences, elements, mult, self.reason.text())
             self.project = draft
             self.accept()
         except (ValueError, TypeError) as exc:
-            ui.warn(self, 'Check the composition', exc)
+            ui.warn(self, 'Please check your answer', exc)
 
 
 class ReplicateExclusionDialog(QDialog):
-    """Exclude replicates of one sample result by hand, with a reason. The choice replaces the outlier test for that
+    """Choose the replicates of one sample result by hand, with a reason. The choice replaces the outlier test for that
     result and is saved with the project and in its decision log."""
 
     def __init__(self, project, sequence, channel, title='', parent=None):
         super().__init__(parent)
-        self.setWindowTitle('Exclude replicates by hand')
-        self.setMinimumWidth(520)
+        self.setWindowTitle('Choose the replicates')
+        self.setMinimumWidth(560)
         self.project = copy.deepcopy(project)
         self.sequence, self.channel = sequence, channel
         reading = core._reading_lookup(self.project.readings).get((sequence, channel))
         values = list(reading.replicates) if reading is not None else []
-        current = core.excluded_replicates(self.project.assignments[sequence], channel)
+        assignment = self.project.assignments[sequence]
+        chosen = core.replicates_by_hand(assignment, channel)
+        self.automatic = self._automatic()                       # the replicates that the test removes
+        removed = core.excluded_replicates(assignment, channel) if chosen is not None else self.automatic
         v = QVBoxLayout(self)
-        v.addWidget(QLabel(f'{title}\n{channel}' if title else channel))
-        info = QLabel(f'Tick the replicates to exclude. At least {core.MIN_KEPT_REPLICATES} must remain. '
-                      "Your choice replaces the outlier test for this result and is saved with the project, "
-                      'with the reason.')
+        head = QLabel(f'{title}, {channel}' if title else channel)
+        head.setStyleSheet('font-weight:650;')
+        v.addWidget(head)
+        info = QLabel('Plasmatti uses the replicates with a check mark. Remove the check mark if you do not want to use a replicate. '
+                      f'At least {core.MIN_KEPT_REPLICATES} must stay.')
         info.setWordWrap(True)
         v.addWidget(info)
+        digits = max((len(numeric_text(x).partition('.')[2]) for x in values if 'e' not in numeric_text(x)), default=0)
+        test = core.replicate_test_name(self.project.settings.replicate_rule)
         self.boxes = []
         for i, value in enumerate(values, start=1):
-            box = QCheckBox(f'Replicate {i}: {numeric_text(value)} mg/L')
-            box.setChecked(i in current)
+            box = QCheckBox(f'Replicate {i}:  {value:.{digits}f} mg/L' + (f'   (removed by {test})' if i in self.automatic else ''))
+            box.setChecked(i not in removed)
+            box.toggled.connect(self._show_state)
             v.addWidget(box)
             self.boxes.append(box)
         self.reason = QLineEdit()
-        self.reason.setPlaceholderText('Reason (required), for example "bubble seen in the nebulizer"')
-        self.reason.setText(((self.project.assignments[sequence].replicate_exclusions or {}).get(channel) or {})
-                            .get('reason', ''))
+        self.reason.setPlaceholderText('Reason, for example a bubble in the nebulizer')
+        self.reason.setText((chosen or {}).get('reason', ''))
         v.addWidget(self.reason)
-        buttons = QDialogButtonBox()
-        self.save_btn = buttons.addButton('Save exclusion', QDialogButtonBox.AcceptRole)
-        self.keep_btn = buttons.addButton('Keep all replicates', QDialogButtonBox.ResetRole)
-        buttons.addButton('Cancel', QDialogButtonBox.RejectRole)
-        self.keep_btn.setEnabled(bool(current))
-        v.addWidget(buttons)
+        self.save_btn, self.automatic_btn, cancel = QPushButton('Save'), QPushButton('Back to automatic'), QPushButton('Cancel')
+        row = QHBoxLayout()
+        row.addWidget(self.automatic_btn)
+        row.addStretch(1)
+        row.addWidget(self.save_btn)
+        row.addWidget(cancel)
+        v.addLayout(row)
+        self.automatic_btn.setEnabled(chosen is not None)
         self.save_btn.clicked.connect(self.save)
-        self.keep_btn.clicked.connect(self.keep_all)
-        buttons.rejected.connect(self.reject)
+        self.automatic_btn.clicked.connect(self.back_to_automatic)
+        cancel.clicked.connect(self.reject)
+        self._show_state()
+
+    def _automatic(self):
+        """The replicates that the outlier test removes from this result when nothing is chosen by hand."""
+        draft = copy.deepcopy(self.project)
+        draft.assignments[self.sequence].replicate_exclusions.pop(self.channel, None)
+        values = core._reading_lookup(draft.readings).get((self.sequence, self.channel))
+        draft.readings = [r for r in draft.readings if core.split_channel(r.channel)[0] == core.split_channel(self.channel)[0]]
+        draft.channels = {c: s for c, s in draft.channels.items() if core.split_channel(c)[0] == core.split_channel(self.channel)[0]}
+        for c, s in draft.channels.items():
+            s.manual_select = c == self.channel
+        try:
+            result = next((r for r in core.analyze(draft).results if r.sequence == self.sequence and r.channel == self.channel), None)
+        except ValueError:
+            result = None
+        return list(result.rejected_indices) if result is not None and values is not None else []
 
     def selected(self):
-        return [i for i, box in enumerate(self.boxes, start=1) if box.isChecked()]
+        """The replicates without a check mark: they are not used."""
+        return [i for i, box in enumerate(self.boxes, start=1) if not box.isChecked()]
+
+    def _show_state(self, *_):
+        self.reason.setEnabled(self.selected() != self.automatic)
+        self.save_btn.setEnabled(len(self.boxes) - len(self.selected()) >= core.MIN_KEPT_REPLICATES)
 
     def _apply(self, numbers, reason):
         try:
@@ -2020,32 +2057,41 @@ class ReplicateExclusionDialog(QDialog):
             self.project = draft
             self.accept()
         except ValueError as exc:
-            ui.warn(self, 'Exclude replicates by hand', exc)
+            ui.warn(self, 'Choose the replicates', exc)
 
     def save(self):
-        self._apply(self.selected(), self.reason.text())
+        if self.selected() == self.automatic:
+            if self.automatic_btn.isEnabled():
+                self.back_to_automatic()
+            else:
+                self.reject()                                    # nothing was changed
+        elif not self.reason.text().strip():
+            ui.warn(self, 'Choose the replicates', 'Write the reason.')
+        else:
+            self._apply(self.selected(), self.reason.text())
 
-    def keep_all(self):
+    def back_to_automatic(self):
         self._apply([], '')
 
 
 class IdentificationDetailsDialog(QDialog):
-    """Optional read-only overview with Edit for a selected measurement."""
+    """All solutions of the session with their type; a selected one can be changed."""
 
     def __init__(self, project, parent=None):
         super().__init__(parent)
-        self.setWindowTitle('Identification')
+        self.setWindowTitle('All measurements')
         self.resize(1080, 640)
         self.project = copy.deepcopy(project)
         self.changed = False
         v = QVBoxLayout(self)
-        v.addWidget(QLabel('Select a row and click Edit to correct it.'))
-        self.table = QTableWidget(0, 7)
-        self.table.setHorizontalHeaderLabels(['Measurement', 'Position', 'Identity', 'Role', 'Std mg/L', 'Standard elements', 'Evidence'])
-        table_setup(self.table, stretch_cols=(2, 6), minimum_height=380)
+        v.addWidget(QLabel('Plasmatti recognized these solutions. To change one, select it and click "Change".'))
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(['Measurement', 'Tray position', 'Name', 'Type', 'What the standard contains (mg/L)',
+                                              'How Plasmatti recognized it'])
+        table_setup(self.table, stretch_cols=(2, 4, 5), minimum_height=380)
         v.addWidget(self.table)
         row = QHBoxLayout()
-        edit = QPushButton('Edit')
+        edit = QPushButton('Change')
         close = QPushButton('Close')
         row.addWidget(edit)
         row.addStretch(1)
@@ -2061,10 +2107,10 @@ class IdentificationDetailsDialog(QDialog):
         for a in sorted(self.project.assignments.values(), key=lambda x: x.sequence):
             i = self.table.rowCount()
             self.table.insertRow(i)
-            for c, val in enumerate((a.sequence, a.position, a.sample_id, a.role, numeric_text(a.standard_level),
-                                     a.standard_element if a.role == 'Standard' else '', a.scope_source)):
+            for c, val in enumerate((a.sequence, a.position, a.sample_id, role_name(a.role), core.standard_contents(a),
+                                     identification.how_recognized(self.project, a))):
                 item = readonly(val)
-                item.setToolTip(str(val))
+                item.setToolTip(str(val) if c != 5 else a.scope_source)
                 self.table.setItem(i, c, item)
 
     def edit_selected(self):
@@ -2078,6 +2124,14 @@ class IdentificationDetailsDialog(QDialog):
             self.populate()
 
 
+ROLE_NAMES = {'Both blanks': 'Blank for samples and standards', 'Ignore': 'Do not use'}
+
+
+def role_name(role):
+    """The type of a solution as it is shown on the screen."""
+    return ROLE_NAMES.get(role, role)
+
+
 def issue_choices(issue):
     """The answer buttons shown under a question: a list of (key, label) pairs."""
     kind = issue['kind']
@@ -2087,18 +2141,22 @@ def issue_choices(issue):
         return [('choose', 'Choose the method')]
     if kind == 'method_view':
         return [('axial', 'Axial'), ('radial', 'Radial'), ('unknown', "I don't know")]
-    if kind == 'legacy':
-        return [('yes', 'Yes, keep the roles'), ('no', 'No, check the roles first')]
+    if kind == 'design':
+        yes = ('Yes, continue without ' + ('it' if 'without it?' in issue['message'] else 'them')
+               if issue['key'].startswith('missing_standards') else
+               'Yes, continue with one blank' if issue['key'] == 'one_blank' else
+               'Yes, use the sample blank' if issue['key'] == 'shared_blank' else 'Yes, this is correct')
+        return [('yes', yes), ('no', 'No, I want to change it')]
     if kind == 'source':
-        return [('yes', 'Yes, continue with the main file')]
+        return [('yes', 'Yes, continue')]
     if kind == 'blocks':
-        return [('yes', 'Yes, these are the blocks'), ('no', 'No, check the roles')]
+        return [('yes', 'Yes, this is correct'), ('no', 'No, I want to change it')]
     if kind == 'standard_group':
-        return [('answer', 'Enter the composition')]
+        return [('answer', 'Answer')]
     if kind == 'row':
         return [('answer', 'Answer')]
     if kind == 'structure' and issue.get('sequences'):
-        return [('answer', 'Correct a role')]
+        return [('answer', 'Change a measurement')]
     return []
 
 
@@ -2130,46 +2188,37 @@ def answer_issue(parent, project, issue, choice=None):
                 return None
         dlg = MethodDialog(project, parent, question=issue['message'])
         return dlg.project if dlg.exec() == QDialog.Accepted else None
-    if kind == 'legacy':
+    if kind == 'design':
         if choice == 'no':
             dlg = IdentificationDetailsDialog(project, parent)
             dlg.exec()
             return dlg.project if dlg.changed else None
-        if choice == 'yes' or ui.ask(parent, 'Question', issue['message'], default_yes=True,
-                                     yes='Yes, keep these roles', no='No'):
-            draft = copy.deepcopy(project)
-            identification.keep_legacy_assignments(draft)
-            return draft
-        return None
+        if choice != 'yes':
+            return None
+        draft = copy.deepcopy(project)
+        identification.acknowledge_design(draft, issue['key'], issue['token'])
+        return draft
     if kind == 'blocks':
         if choice == 'no':
             dlg = IdentificationDetailsDialog(project, parent)
             dlg.exec()
             return dlg.project if dlg.changed else None
         if choice == 'yes' or ui.ask(parent, 'Question', issue['message'], default_yes=True,
-                                     yes='Yes, these are the blocks', no='No'):
+                                     yes='Yes, this is correct', no='No'):
             draft = copy.deepcopy(project)
             identification.acknowledge_blocks(draft, identification.blocks_token(draft), 'Confirmed from the questions list.')
             return draft
         return None
     if kind == 'source':
-        reason = ui.text(parent, 'Continue with the main file', 'Continue with the main measurement file only?\n'
-                         'A note is saved with the project (optional; you can change it).',
-                         'Main measurement file kept; the other file was checked.')
-        if reason is not None:                       # OK, also with an empty note (Cancel gives None)
-            reason = reason.strip() or 'Main measurement file kept; the other file was checked.'
-            pass
-            draft = copy.deepcopy(project)
-            report = identification.inspect_run(draft)
-            identification.acknowledge_source(draft, report['source_token'], reason)
-            return draft
-        return None
+        draft = copy.deepcopy(project)
+        report = identification.inspect_run(draft)
+        identification.acknowledge_source(draft, report['source_token'], 'Only the measurement file is used.')
+        return draft
     if kind == 'standard_group':
         dlg = GroupStandardDialog(project, seqs, parent, issue['message'])
         return dlg.project if dlg.exec() == QDialog.Accepted else None
     if kind == 'input':
-        ui.warn(parent, 'Problem with the files', issue['message'] +
-                '\n\nPlasmatti cannot repair the files. Import complete, matching files.')
+        ui.warn(parent, 'Problem with the files', issue['message'])
         return None
     if not seqs:
         return None
@@ -2177,7 +2226,7 @@ def answer_issue(parent, project, issue, choice=None):
         dlg = IdentifyDialog(project, seqs[0], parent, issue['message'])
         return dlg.project if dlg.exec() == QDialog.Accepted else None
     labels = [f'{s}: {project.assignments[s].sample_id}' for s in seqs]
-    chosen, ok = QInputDialog.getItem(parent, 'Choose a measurement', 'Which measurement do you want to correct?', labels, 0, False)
+    chosen, ok = QInputDialog.getItem(parent, 'Change a measurement', 'Which measurement do you want to change?', labels, 0, False)
     if not ok:
         return None
     dlg = IdentifyDialog(project, seqs[labels.index(chosen)], parent, issue['message'])
@@ -2199,12 +2248,8 @@ class QuestionCard(QFrame):
         v.setContentsMargins(14, 10, 14, 10)
         prefix = 'Problem: ' if problem else f'{number}. '
         text = str(issue['message']).strip()
-        seqs = issue.get('sequences', [])
-        if len(seqs) == 1 and seqs[0] in project.assignments:
-            s = seqs[0]
-            text += f'\n{identification.where_measured(project.assignments, s)[0].upper()}{identification.where_measured(project.assignments, s)[1:]}: {project.assignments[s].sample_id}'
         self.headline = prefix + text.split('\n', 1)[0]
-        self.label = QLabel(question_text(prefix + text))
+        self.label = QLabel(question_text(prefix + text, issue.get('table')))
         self.label.setTextFormat(Qt.RichText)
         self.label.setWordWrap(True)
         self.label.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -2253,10 +2298,10 @@ class QuestionsPanel(QWidget):
         self.scroll.setWidget(holder)
         v.addWidget(self.scroll, 1)
         row = QHBoxLayout()
-        self.details_btn = QPushButton('Identification')
-        self.details_btn.setToolTip('See and correct the role of every measurement')
-        self.method_btn = QPushButton('Method')
-        self.method_btn.setToolTip('See or change the method and its limits')
+        self.details_btn = QPushButton('Show all measurements')
+        self.details_btn.setToolTip('See or change what each solution is')
+        self.method_btn = QPushButton('Wavelengths and limits')
+        self.method_btn.setToolTip('Choose the wavelengths that Plasmatti can use, and enter their limits')
         row.addStretch(1)
         row.addWidget(self.details_btn)
         row.addWidget(self.method_btn)
@@ -2276,16 +2321,15 @@ class QuestionsPanel(QWidget):
         questions = [i for i in issues if i.get('type', 'question') == 'question']
         problems = [i for i in issues if i.get('type') == 'problem']
         if report['ready']:
-            self.summary.setText('No questions to answer: Plasmatti identified all samples, blanks and standards. '
-                                 'Click Next.')
+            self.summary.setText('There are no questions. Plasmatti recognized all solutions. Click Next.')
             set_tone(self.summary, 'ok')
         else:
             parts = []
             if questions:
-                parts.append(f'{len(questions)} question{"" if len(questions) == 1 else "s"} to answer.')
+                parts.append(f'{len(questions)} question{"" if len(questions) == 1 else "s"} left.')
             if problems:
-                parts.append(f'{len(problems)} problem{"" if len(problems) == 1 else "s"} to fix.')
-            self.summary.setText(' '.join(parts))
+                parts.append(f'{len(problems)} problem{"" if len(problems) == 1 else "s"} to solve.')
+            self.summary.setText(' '.join(parts) if len(parts) > 1 else parts[0].rstrip('.'))
             set_tone(self.summary, 'warn')
         for n, issue in enumerate(questions + problems, 1):
             card_ = QuestionCard(issue, n, p)
@@ -2306,7 +2350,7 @@ class QuestionsPanel(QWidget):
         try:
             new = answer_issue(self, self.get_project(), issue, choice)
         except ValueError as exc:
-            ui.warn(self, 'Not saved', str(exc))
+            ui.warn(self, 'Your answer was not saved', str(exc))
             return
         if new is not None:
             self._recheck(new)
@@ -2327,15 +2371,28 @@ class QuestionsPanel(QWidget):
 # Preparation editor (draft table; committed by the caller)
 # --------------------------------------------------------------------------
 
+CHOSE_SOLID = 'Plasmatti chose Solid because the dissolution file contains masses. Change it if this is wrong.'
+
+
+def ask_decimal_mark(parent, path):
+    """'auto', or the user's answer when a number such as 1,000 in the file can mean two things; None when canceled."""
+    text = dissolution_files.unclear_number(path)
+    if not text:
+        return 'auto'
+    small, large = f'{float(text.replace(",", ".")):g}', text.replace(',', '')
+    answer = ui.ask3(parent, 'A number is not clear', f'Does the number {text} in {Path(path).name} mean {small} or {large}?', yes=small, no=large)
+    return {'yes': 'comma', 'no': 'dot'}.get(answer)
+
+
 class PreparationPanel(QWidget):
     """Step 3 as numbered questions above one table with every value that goes into the calculation.
 
-    Values found in the files (a dilution in a sample name, a saved project, a pasted or imported table)
+    Values found in the files (a dilution in a sample name, a saved project, an imported table)
     are filled in, and the last column says where each came from. Nothing is guessed. Nothing in the
     project changes until commit(); every answer is read from the widgets.
     """
     C_SAMPLE, C_DIL, C_MASS, C_VOL, C_MOIST, C_SRC, C_INCL, C_NAME = range(8)
-    COLS = ['Sample', 'Dilution factor', 'Mass (g)', 'Final volume (mL)', 'Moisture (%)', 'Where the values come from',
+    COLS = ['Sample', 'Dilution factor', 'Mass (g)', 'Final volume (mL)', 'Moisture (%)', 'Source of the value',
             'Include in report', 'Name in the report']
     CARD_STYLE = ('QFrame#prepCard {{ background:#FFFFFF; border:{border}; border-radius:6px; }}'
                   'QFrame#prepCard QLabel {{ border:none; background:transparent; font-size:14px; }}'
@@ -2369,15 +2426,14 @@ class PreparationPanel(QWidget):
 
         # 1. liquid or solid
         self.type_card, tv, self.type_title = self._card()
-        self.type_source = QLabel('')
+        self.type_source = QLabel('')                  # only when Plasmatti chose the answer itself
         self.type_source.setWordWrap(True)
         tv.addWidget(self.type_source)
         row = QHBoxLayout()
         self.liquid = QRadioButton('Liquid')
         self.solid = QRadioButton('Solid')
-        self.solid_cal = QRadioButton('Solid, calibrated with solid standards (results already in the solid)')
-        self.solid_cal.setToolTip('The instrument was calibrated with solid reference materials, so the export gives '
-                                  'the concentrations in the solid (%, mg/kg). No mass or volume is applied.')
+        self.solid_cal = QRadioButton('Solid, and the file already gives the results in the solid (% or mg/kg)')
+        self.solid_cal.setToolTip('The instrument was calibrated with solid standards, so no mass and volume are needed.')
         self.type_group = QButtonGroup(self)
         self.type_group.addButton(self.liquid)
         self.type_group.addButton(self.solid)
@@ -2389,10 +2445,10 @@ class PreparationPanel(QWidget):
         row.addWidget(self.solid_cal)
         row.addStretch(1)
         tv.addLayout(row)
-        self.dry = QCheckBox('Report the solid results on a dry basis (you enter the measured moisture of each sample)')
+        self.dry = QCheckBox('Report the results on a dry basis (you need the moisture of each sample)')
         tv.addWidget(self.dry)
         row = QHBoxLayout()
-        row.addWidget(QLabel('Report the results in:'))
+        row.addWidget(QLabel('Unit of the results'))
         self.unit = QComboBox()
         self.unit.setMinimumWidth(140)
         row.addWidget(self.unit)
@@ -2404,14 +2460,9 @@ class PreparationPanel(QWidget):
         v.addWidget(self.type_card)
 
         # mass and volume are data, not a question: they are entered in the table, with the tools above it
-        self.mass_card, _mv, self.mass_title = self._card()      # kept for older code; never shown
-        self.mass_card.hide()
-        self.paste_btn = QPushButton('Paste from Excel')
-        self.paste_btn.setDefault(False)
-        self.paste_btn.setToolTip('Paste columns copied from Excel, with their header row')
         self.import_btn = QPushButton('Import a file')
-        self.import_btn.setToolTip('A dissolution file or another table with the sample names and their values')
-        self.same_volume_label = QLabel('Same volume for all (mL):')
+        self.import_btn.setToolTip('A table with the sample names and their values, for example your dissolution file')
+        self.same_volume_label = QLabel('Same volume for all (mL)')
         self.same_volume = QLineEdit()
         self.same_volume.setFixedWidth(70)
         self.same_volume.setPlaceholderText('mL')
@@ -2422,9 +2473,9 @@ class PreparationPanel(QWidget):
         self.dil_text = QLabel('')
         self.dil_text.setWordWrap(True)
         dv.addWidget(self.dil_text)
-        self.dil_none = QRadioButton('No, none were diluted')
-        self.dil_same = QRadioButton('Yes, all by the same factor:')
-        self.dil_diff = QRadioButton('Yes, by different factors (enter them in the table below)')
+        self.dil_none = QRadioButton('No')
+        self.dil_same = QRadioButton('Yes, all with the same factor')
+        self.dil_diff = QRadioButton('Yes, with different factors (enter them in the table)')
         self.dil_group = QButtonGroup(self)
         for b in (self.dil_none, self.dil_same, self.dil_diff):
             self.dil_group.addButton(b)
@@ -2444,24 +2495,11 @@ class PreparationPanel(QWidget):
         row.addStretch(1)
         dv.addLayout(row)
         dv.addWidget(self.dil_diff)
+        self.basis_note = QLabel('Did you already enter the dilution in the instrument software? Then choose No, or it is used twice.')
+        self.basis_note.setWordWrap(True)              # only when the file does not show this
+        self.basis_note.setStyleSheet('color:#8A4B08;')
+        dv.addWidget(self.basis_note)
         v.addWidget(self.dil_card)
-
-        # optional
-        self.optional_btn = QPushButton('Optional: project name, requester, sample names in the report, leave samples out')
-        self.optional_btn.setCheckable(True)
-        self.optional_btn.hide()                     # not shown; saved projects keep their names and choices
-        self.optional_btn.setStyleSheet('text-align:left; padding:6px 10px;')
-        v.addWidget(self.optional_btn)
-        self.optional_box = QWidget()
-        meta = QHBoxLayout(self.optional_box)
-        meta.setContentsMargins(0, 0, 0, 0)
-        self.run_name = QLineEdit()
-        self.requester = QLineEdit()
-        meta.addWidget(QLabel('Project name:'))
-        meta.addWidget(self.run_name, 1)
-        meta.addWidget(QLabel('Requester:'))
-        meta.addWidget(self.requester, 1)
-        v.addWidget(self.optional_box)
 
         # table
         self.table_box = QWidget()
@@ -2476,7 +2514,6 @@ class PreparationPanel(QWidget):
         tools = QHBoxLayout()
         self.common_btn = QPushButton('Set value for selected rows')
         tools.addWidget(self.import_btn)
-        tools.addWidget(self.paste_btn)
         tools.addSpacing(14)
         tools.addWidget(self.same_volume_label)
         tools.addWidget(self.same_volume)
@@ -2491,8 +2528,8 @@ class PreparationPanel(QWidget):
         header = self.table.horizontalHeader()
         for c in range(len(self.COLS)):
             header.setSectionResizeMode(c, QHeaderView.Interactive)
-            self.table.setColumnWidth(c, 140)
-        self.table.setColumnWidth(self.C_SAMPLE, 320)
+            self.table.setColumnWidth(c, 120)
+        self.table.setColumnWidth(self.C_SAMPLE, 230)
         self.table.setColumnWidth(self.C_NAME, 320)
         header.setSectionResizeMode(self.C_SRC, QHeaderView.Stretch)      # the table fills the page width
         header.setStretchLastSection(False)
@@ -2503,21 +2540,17 @@ class PreparationPanel(QWidget):
         self.cell_note.setWordWrap(True)
         self.cell_note.hide()
         tb.addWidget(self.cell_note)
-        self.formula_label = QLabel('Solid samples: mg/kg = mg/L × final volume (mL) ÷ mass (g) × dilution. '
-                                    'Orange cells still need a value.')
+        self.formula_label = QLabel('mg/kg = mg/L × final volume (mL) / mass (g) × dilution factor. Fill in all orange cells.')
         self.formula_label.setStyleSheet('color:#64748B; font-size:13px;')
         tb.addWidget(self.formula_label)
         v.addWidget(self.table_box, 1)
         v.addStretch(0)
-        self.note = self.reason      # compatibility alias
 
         for b in (self.liquid, self.solid, self.solid_cal, self.dil_none, self.dil_same, self.dil_diff):
             b.toggled.connect(self._answers_changed)
         self.dry.toggled.connect(self._answers_changed)
         self.same_factor.textChanged.connect(self._same_factor_changed)
-        self.optional_btn.toggled.connect(self._answers_changed)
         self.table.itemChanged.connect(self._cell_changed)
-        self.paste_btn.clicked.connect(self.paste)
         self.import_btn.clicked.connect(self.import_table)
         self.common_btn.clicked.connect(self.common_value)
         self.same_volume_btn.clicked.connect(self.fill_volume)
@@ -2553,8 +2586,6 @@ class PreparationPanel(QWidget):
         was = self.unit.blockSignals(True)
         self.unit.clear()
         self.unit.blockSignals(was)
-        self.run_name.setText(st.project)
-        self.requester.setText(st.requester)
         rows = preparation.rows_from_project(project)
         samples = preparation.sample_assignments(project)
         confirmed = bool(samples) and all(a.preparation_source for a in samples)
@@ -2569,7 +2600,7 @@ class PreparationPanel(QWidget):
                 continue
             if r.sequence in self.name_dilutions:
                 r.dilution = self.name_dilutions[r.sequence]
-                self._source(r.sequence, 'dilution', 'from the sample name')
+                self._source(r.sequence, 'dilution', 'from the name')
             elif not confirmed:
                 r.dilution = None                       # empty until the dilution question is answered
             elif project.assignments[r.sequence].preparation_source:
@@ -2594,8 +2625,6 @@ class PreparationPanel(QWidget):
                 self.same_factor.setText(numeric_text(next(iter(factors))))
             else:
                 self.dil_diff.setChecked(True)
-        self.optional_btn.setChecked(any(not r.report or r.report_name != project.assignments[r.sequence].sample_id
-                                         for r in rows) or bool(st.project or st.requester))
         self.fill_rows(rows)
         self._loading = False
         self._answers_changed()
@@ -2622,7 +2651,6 @@ class PreparationPanel(QWidget):
                 r.volume_ml = e['volume_ml']
             elif info.get('volume_ml') is not None:
                 r.volume_ml = info['volume_ml']
-                where += f' (volume: "{info["volume_text"]}")'
             if e.get('moisture_pct') is not None:
                 r.moisture_pct = e['moisture_pct']
             self._source(r.sequence, 'mass', where)
@@ -2632,8 +2660,8 @@ class PreparationPanel(QWidget):
                     r.dilution = None
                     self.name_dilutions.pop(r.sequence, None)
                     self.dilution_conflicts.add(r.sequence)
-                    self._source(r.sequence, 'dilution', f'the file says {e["dilution"]:g} but the name says {in_name:g}; '
-                                                         'enter the right one')
+                    self._source(r.sequence, 'dilution', f'the file says {e["dilution"]:g}, but the name says {in_name:g}. '
+                                                         'Enter the right one.')
                 else:
                     r.dilution = e['dilution']
                     self.name_dilutions.pop(r.sequence, None)
@@ -2643,12 +2671,10 @@ class PreparationPanel(QWidget):
         if match['by_sequence'] and not confirmed:
             label = re.search(r'run folder label "\((\w+)\)"', st.sample_type_source or '')
             if not st.sample_type_source:
-                self.type_note = ('Plasmatti chose Solid because the dissolution file gives the weighed masses. '
-                                  'Change it if this is wrong.')
+                self.type_note = CHOSE_SOLID
                 self.type_note_choice = 'Solid'
             elif label and label[1].casefold() == 'liquid':
-                self.type_note = ('The folder name says "(liquid)", but the dissolution file gives weighed masses. '
-                                  'Choose which is right.')
+                self.type_note = 'The folder name says "(liquid)", but the dissolution file contains masses. Choose the right answer.'
                 self.type_note_choice = None
         return dilutions
 
@@ -2657,17 +2683,19 @@ class PreparationPanel(QWidget):
 
     def _source_text(self, seq):
         src = self.sources.get(seq, {})
-        parts = []
-        if src.get('dilution'):
-            parts.append('Dilution: ' + src['dilution'])
-        if src.get('mass') and self.solid.isChecked():
-            parts.append(('mass and volume: ' if parts else 'Mass and volume: ') + src['mass'])
-        return '; '.join(parts)
+        dilution, mass = src.get('dilution', ''), src.get('mass', '') if self.solid.isChecked() else ''
+        if not dilution or not mass or dilution == mass:
+            text = mass or dilution
+        else:
+            text = f'{mass}, dilution {dilution}'
+        return text[:1].upper() + text[1:]
 
     def _show_sources(self):
         was = self.table.blockSignals(True)
         for i in range(self.table.rowCount()):
-            self.table.item(i, self.C_SRC).setText(self._source_text(self._seq(i)))
+            text = self._source_text(self._seq(i))
+            self.table.item(i, self.C_SRC).setText(text)
+            self.table.item(i, self.C_SRC).setToolTip(text)
         self.table.blockSignals(was)
 
     def _type_text(self):
@@ -2677,13 +2705,9 @@ class PreparationPanel(QWidget):
         src = st.sample_type_source or ''
         chosen = self.sample_type()
         m = re.search(r'run folder label "\((\w+)\)"', src)
-        if m and chosen and chosen != st.sample_type:
-            return f'You chose {chosen}. The folder name contains "({m[1]})".'
-        if m:
+        if m and chosen == st.sample_type:
             return f'Plasmatti chose {st.sample_type} because the folder name contains "({m[1]})". Change it if this is wrong.'
-        if not src:
-            return 'Plasmatti could not tell this from the files. Choose one.' if not chosen else f'You chose {chosen}.'
-        return f'Saved answer: {chosen or st.sample_type}.'
+        return ''
 
     def fill_rows(self, rows):
         self._loading, was = True, self._loading
@@ -2727,64 +2751,51 @@ class PreparationPanel(QWidget):
     # -- what is shown depends on the answers --
     def update_columns(self, *_):
         solid = self.solid.isChecked()
-        optional = False
         named = self.fixed_dilutions if self.project else {}
         from_names = self.name_dilutions if self.project else {}
-        number = 1
-        self.type_title.setText(f'{number}. Are the samples liquid or solid?')
+        self.type_title.setText('1. Are the samples liquid or solid?')
         self.type_source.setText(self._type_text())
         self.dry.setVisible(solid)
         self._fill_units()
-        self.mass_card.setVisible(False)
-        number += 1
-        text = 'Plasmatti multiplies each result by its dilution factor (1 = not diluted).'
+        note = self._type_text()
+        self.type_source.setVisible(bool(note))
         if named:
-            n = len(named)
-            if len(from_names) == n:
-                example = self.project.assignments[sorted(named)[0]].sample_id
-                text += (f' {n} sample name{"s contain" if n != 1 else " contains"} a dilution, for example "{example}"; ')
-            else:
-                text += (f' The dilution of {n} sample{"s" if n != 1 else ""} is known from the dissolution file or the '
-                         'sample name; ')
-            text += (f'{"these are" if n != 1 else "it is"} already filled in the table below (change '
-                     f'{"them" if n != 1 else "it"} there if needed). Your answer here is for the other samples.')
-            self.dil_title.setText(f'{number}. Were the other samples diluted before they were measured?')
-            self.dil_none.setText('No, the other samples were not diluted')
-            self.dil_same.setText('Yes, the other samples all by the same factor:')
+            n, total = len(named), self.table.rowCount()
+            example = self.project.assignments[sorted(named)[0]].sample_id
+            where = f'from the name{"s" if n != 1 else ""}, for example "{example}"' if len(from_names) == n and n > 1 else (
+                f'from the name "{example}"' if len(from_names) == n else 'from your file or from the names')
+            self.dil_title.setText('2. Were the other samples diluted before the measurement?')
+            self.dil_text.setText(f'The dilution{"s" if n != 1 else ""} of {n} of the {total} samples {"are" if n != 1 else "is"} already in the '
+                                  f'table ({where}). Your answer is for the other samples.')
         else:
-            self.dil_title.setText(f'{number}. Were any samples diluted before they were measured?')
-            self.dil_none.setText('No, none were diluted')
-            self.dil_same.setText('Yes, all by the same factor:')
-        self.dil_diff.setText('Yes, by different factors (enter them in the table below)')
-        self.dil_text.setText(text)
+            self.dil_title.setText('2. Were the samples diluted before the measurement?')
+            self.dil_text.setText('For example, if you filled up 1 mL to 10 mL, the dilution factor is 10. Plasmatti multiplies the result by '
+                                  'this factor.')
+        self.basis_note.setVisible(any(str(w).startswith(importers.BASIS_NOTE_START) for w in self.project.source_warnings) if self.project else False)
         self.same_factor.setEnabled(self.dil_same.isChecked())
-        self.optional_box.setVisible(optional)
         self.table_box.setVisible(True)                 # every value used in the calculation, in one place
-        self.table_title.setText('The samples: mass, final volume and dilution' if solid else 'The samples: dilution')
+        self.table_title.setText('Mass, volume and dilution of each sample' if solid else 'Dilution of each sample')
         if self.file_info and self.file_match:
             note = dissolution_files.describe(self.file_info, self.file_match)
             ok = bool(self.file_match['by_sequence'] and not self.file_info.get('problems')
                       and not self.file_match['unmatched_samples'])
-            if ok:
-                note = '✓ ' + note + ' Check them in the table.'
-            colour = '#1E5631' if ok else '#9A3412'
+            color = '#1E5631' if ok else '#9A3412'
         elif solid:
-            note = ('No dissolution file: import it ("Import a file"), paste the values from Excel, or type them in the '
-                    'table.')
-            colour = '#475569'
+            note = 'Import your dissolution file, or type the values in the table.'
+            color = '#475569'
         else:
-            note, colour = '', '#475569'
+            note, color = '', '#475569'
         self.file_label.setText(note)
         self.file_label.setVisible(bool(note))
-        self.file_label.setStyleSheet(f'color:{colour}; font-size:14px;')
+        self.file_label.setStyleSheet(f'color:{color}; font-size:14px;')
         for widget in (self.same_volume_label, self.same_volume, self.same_volume_btn, self.formula_label):
             widget.setVisible(solid)
         self.table.setColumnHidden(self.C_DIL, False)
         self.table.setColumnHidden(self.C_MASS, not solid)
         self.table.setColumnHidden(self.C_VOL, not solid)
         self.table.setColumnHidden(self.C_MOIST, not (solid and self.dry.isChecked()))
-        self.table.setColumnHidden(self.C_INCL, not optional)
-        self.table.setColumnHidden(self.C_NAME, not optional)
+        self.table.setColumnHidden(self.C_INCL, True)          # kept for saved projects
+        self.table.setColumnHidden(self.C_NAME, True)
         self.common_btn.setVisible(True)
         self._show_sources()
 
@@ -2800,7 +2811,7 @@ class PreparationPanel(QWidget):
                 self.unit.addItem(u + ('  (default)' if u == units[0] else ''), u)
             self.unit.blockSignals(was)
         self.unit.setCurrentIndex(max(0, self.unit.findData(current)))
-        self.unit_note.setText('per kg of sample' if kind in ('Solid', core.SOLID_CALIBRATED) else 'of the sample solution')
+        self.unit_note.setText('in the original sample')
 
     def chosen_unit(self):
         return self.unit.currentData() or next(iter(core.unit_choices(self.sample_type() or 'Liquid')))
@@ -2811,11 +2822,11 @@ class PreparationPanel(QWidget):
             try:
                 f = parse_cell(self.same_factor.text(), 'Dilution factor')
                 if f is not None and f <= 0:
-                    problem = 'Dilution factor must be positive.'
+                    problem = 'The dilution factor must be larger than 0.'
             except AmbiguousNumber as exc:
                 problem = str(exc)
             except ValueError:
-                problem = f'Dilution factor: "{self.same_factor.text().strip()}" is not a number.'
+                problem = f'"{self.same_factor.text().strip()}" is not a number.'
         self.same_factor_problem.setText(problem)
         self.same_factor_problem.setVisible(bool(problem))
 
@@ -2858,9 +2869,9 @@ class PreparationPanel(QWidget):
         try:
             value = parse_cell(self.same_volume.text(), 'Final volume')
             if value is None or value <= 0:
-                raise ValueError('Final volume must be a positive number.')
+                raise ValueError('The volume must be larger than 0.')
         except ValueError as exc:
-            ui.warn(self, 'Value not filled in', exc)
+            ui.warn(self, 'The value was not filled in', exc)
             return
         self._loading = True
         self._set_column(self.C_VOL, numeric_text(value))
@@ -2900,22 +2911,22 @@ class PreparationPanel(QWidget):
                 try:
                     value = parse_cell(item.text(), label)
                     if value is not None and positive and value <= 0:
-                        problem = f'{label} must be positive.'
+                        problem = f'{label} must be larger than 0.'
                     if value is not None and c == self.C_MOIST and not 0 <= value < 100:
-                        problem = 'Moisture must be at least 0 % and below 100 %.'
+                        problem = 'Moisture must be between 0 % and 100 %.'
                 except AmbiguousNumber as exc:
                     problem = str(exc)
                 except ValueError:
                     problem = f'{label}: "{item.text()}" is not a number.'
                 needed = not problem and not item.text().strip() and self._needed(i, c)
                 item.setBackground(QColor('#FDE2E2') if problem else QColor('#FDE7C8') if needed else QColor(0, 0, 0, 0))
-                item.setToolTip(problem or ('A value is needed here.' if needed else ''))
+                item.setToolTip(problem or ('Fill in this cell.' if needed else ''))
                 if problem:
                     self.cell_problems[(i, c)] = problem
         self.table.blockSignals(was)
         lines = [f'{self.table.item(i, self.C_SAMPLE).text()}: {p}' for (i, c), p in sorted(self.cell_problems.items())]
         if len(lines) > 3:
-            lines = lines[:3] + [f'and {len(lines) - 3} more red cells.']
+            lines = lines[:3] + [f'There {"is" if len(lines) == 4 else "are"} {len(lines) - 3} more red cell{"" if len(lines) == 4 else "s"}.']
         self.cell_note.setText('\n'.join(lines))
         self.cell_note.setVisible(bool(lines))
 
@@ -2933,42 +2944,50 @@ class PreparationPanel(QWidget):
         return False
 
     # -- status --
-    def missing(self):
-        """Everything still needed, in plain words (empty = complete)."""
-        out = []
-        sample_type = self.sample_type()
-        if sample_type is None:
-            out.append('Answer whether the samples are liquid or solid.')
-        if self.dil_group.checkedButton() is None:
-            out.append('Answer whether the samples were diluted.')
-        elif self.dil_same.isChecked():
+    def _open_questions(self):
+        """How many of the two questions still need an answer."""
+        n = int(self.sample_type() is None) + int(self.dil_group.checkedButton() is None)
+        if self.dil_same.isChecked():
             try:
                 f = parse_cell(self.same_factor.text(), 'Dilution factor')
             except ValueError:
                 f = None
-            if f is None or f <= 0:
-                out.append('Enter the dilution factor (a positive number).')
+            n += int(f is None or f <= 0)
+        return n
+
+    def missing(self):
+        """Everything that is still needed, as sentences (empty = complete)."""
+        out = []
+        sample_type = self.sample_type()
+        k = self._open_questions()
+        if k:
+            out.append(f'{k} question{"" if k == 1 else "s"} left.')
         if self.cell_problems:
-            out.append(f'Correct the {len(self.cell_problems)} red cell{"" if len(self.cell_problems) == 1 else "s"} in the table.')
-        elif sample_type is not None:
-            rows, problems = self.draft_rows()
-            if not problems:
-                basis = 'dry' if (sample_type == 'Solid' and self.dry.isChecked()) else 'as_weighed'
-                problems = preparation.validate_rows(self.project, sample_type, rows, basis)
-            if problems:
-                if sample_type == 'Solid':
-                    no_mass = sum(1 for r in rows if r.report and (r.mass_g is None or r.volume_ml is None))
-                    if no_mass:
-                        out.append(f'Enter the mass and final volume of {no_mass} sample{"" if no_mass == 1 else "s"}.')
-                    no_moist = sum(1 for r in rows if r.report and basis == 'dry' and r.moisture_pct is None)
-                    if no_moist:
-                        out.append(f'Enter the moisture of {no_moist} sample{"" if no_moist == 1 else "s"}.')
-                no_dil = sum(1 for r in rows if r.report and r.dilution is None)
-                if no_dil and self.dil_group.checkedButton() is not None:
-                    out.append(f'Enter the dilution factor of {no_dil} sample{"" if no_dil == 1 else "s"} in the table.')
-                other = [p for p in problems if 'mass' not in p and 'volume' not in p and 'moisture' not in p
-                         and 'dilution factor is required' not in p]
-                out.extend(other[:3])
+            n = len(self.cell_problems)
+            out.append(f'Correct the red cell{"" if n == 1 else "s"} in the table.')
+            return out
+        if sample_type is None:
+            return out
+        rows, problems = self.draft_rows()
+        basis = 'dry' if (sample_type == 'Solid' and self.dry.isChecked()) else 'as_weighed'
+        problems = problems or preparation.validate_rows(self.project, sample_type, rows, basis)
+        used = [r for r in rows if r.report]
+        if sample_type == 'Solid':
+            groups = {}                                    # what is missing: number of samples
+            for r in used:
+                what = [word for word, value in (('mass', r.mass_g), ('volume', r.volume_ml),
+                                                 ('moisture', r.moisture_pct if basis == 'dry' else 0)) if value is None]
+                if what:
+                    groups[tuple(what)] = groups.get(tuple(what), 0) + 1
+            for what, n in sorted(groups.items()):
+                words = ['the ' + w for w in what]
+                text = words[0] if len(words) == 1 else ', '.join(words[:-1]) + ' and ' + words[-1]
+                out.append(f'{text[0].upper()}{text[1:]} of {n} sample{"" if n == 1 else "s"} {"is" if len(words) == 1 else "are"} missing.')
+        no_dilution = sum(r.dilution is None for r in used)
+        if no_dilution and self.dil_group.checkedButton() is not None and not (self.dil_same.isChecked() and k):
+            out.append(f'The dilution factor of {no_dilution} sample{"" if no_dilution == 1 else "s"} is missing.')
+        if not out:
+            out.extend(problems[:3])
         return out
 
     def complete(self):
@@ -2978,17 +2997,9 @@ class PreparationPanel(QWidget):
         missing = self.missing()
         n = len([r for r in range(self.table.rowCount()) if self._include_box(r).isChecked()])
         self._mark(self.type_card, self.sample_type() is None)
-        self._mark(self.dil_card, any(m.startswith(('Answer whether the samples were diluted', 'Enter the dilution'))
-                                      for m in missing))
-        if missing:
-            k = len(missing)
-            self.reason.setText(f'{k} {"answer is" if k == 1 else "answers are"} still needed (marked in orange below).')
-            self.reason.setToolTip('\n'.join(missing))
-            set_tone(self.reason, 'warn')
-        else:
-            self.reason.setText(f'Everything is filled in for {n} sample{"" if n == 1 else "s"}. '
-                                f'Click {self.finish_word} to continue.')
-            set_tone(self.reason, 'ok')
+        self._mark(self.dil_card, self._open_questions() - int(self.sample_type() is None) > 0)
+        self.reason.setText(' '.join(missing) or f'Everything is filled in for {n} sample{"" if n == 1 else "s"}. Click {self.finish_word}.')
+        set_tone(self.reason, 'warn' if missing else 'ok')
         self.changed.emit()
 
     def _mark(self, card, needed):
@@ -3028,50 +3039,21 @@ class PreparationPanel(QWidget):
             self.dil_diff.setChecked(True)
         self.refresh_status()
 
-    def paste(self):
-        dlg = QDialog(self)
-        dlg.setWindowTitle('Paste from Excel')
-        dlg.resize(760, 460)
-        v = QVBoxLayout(dlg)
-        intro = QLabel('In Excel, select the columns with their header row, copy them (Ctrl+C) and paste them here (Ctrl+V).\n'
-                       'Plasmatti finds the sample by its name (a "Sample" column) or by a "Sequence" column.\n'
-                       'Recognised headers: Mass (g) or Mass (mg), Volume (mL) or Volume (L), Dilution, Moisture (%), '
-                       'Report name, Include.')
-        intro.setWordWrap(True)
-        v.addWidget(intro)
-        text = QPlainTextEdit()
-        v.addWidget(text, 1)
-        row = QHBoxLayout()
-        row.addWidget(QLabel('Decimal separator in the pasted numbers:'))
-        dec = QComboBox()
-        dec.addItem('Dot (0.5046)', 'dot')
-        dec.addItem('Comma (0,5046)', 'comma')
-        row.addWidget(dec)
-        row.addStretch(1)
-        v.addLayout(row)
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText('Put in the table')
-        v.addWidget(buttons)
-        buttons.rejected.connect(dlg.reject)
-
-        def ok():
-            self._load_table_source(text.toPlainText(), dec.currentData(), dlg)
-        buttons.accepted.connect(ok)
-        dlg.exec()
-
-    def _load_table_source(self, source, decimal, dialog=None, label='pasted from Excel'):
+    def _load_table_source(self, source, decimal, label):
+        """Put a table with only dilutions, or another table without masses, in the table of the page."""
         current, problems = self.draft_rows()
         if problems:
-            ui.warn(self, 'Correct the table first', '\n'.join(problems))
+            ui.warn(self, 'Correct the red cells first', '\n'.join(problems))
             return
         draft = copy.deepcopy(self.project)
         for r in current:
             a = draft.assignments[r.sequence]
             a.report_name, a.report, a.dilution, a.mass_g, a.volume_ml, a.moisture_pct = (
                 r.report_name, r.report, r.dilution, r.mass_g, r.volume_ml, r.moisture_pct)
-        rows, problems = preparation.parse_preparation_table(source, draft, decimal=decimal)
+        unused = []
+        rows, problems = preparation.parse_preparation_table(source, draft, decimal=decimal, unused=unused)
         if problems:
-            ui.warn(self, 'Table not used', 'Nothing was changed. Please correct:\n' + '\n'.join(problems[:25]))
+            ui.warn(self, 'Nothing was changed', 'Correct the file and import it again.\n' + '\n'.join(problems[:25]))
             return
         changed = sum(1 for a, b in zip(current, rows) if a != b)
         for a, b in zip(current, rows):
@@ -3080,33 +3062,36 @@ class PreparationPanel(QWidget):
             if (a.mass_g, a.volume_ml, a.moisture_pct) != (b.mass_g, b.volume_ml, b.moisture_pct):
                 self._source(b.sequence, 'mass', label)
         self._apply_rows_to_table(rows)
-        if dialog is not None:
-            dialog.accept()
-        ui.info(self, 'Values put in the table', f'{changed} sample{"" if changed == 1 else "s"} changed in the table. '
-                f'Check them. They are saved when you click {self.finish_word}.')
+        ui.info(self, 'The file was imported', (f'{changed} sample{" was" if changed == 1 else "s were"} filled in. Please check '
+                                                f'{"it" if changed == 1 else "them"}.' if changed else 'The table already had these values.')
+                + (f'\nNot used: column{"" if len(unused) == 1 else "s"} ' + ', '.join(f'"{u}"' for u in unused) + '.' if unused else ''))
 
     def import_table(self):
-        path, _ = QFileDialog.getOpenFileName(self, 'Import a dissolution file or a table of values', '',
-                                              'Tables (*.xlsx *.xls *.csv *.tsv *.txt)')
-        if not path:
-            return
-        if Path(path).suffix.lower() in ('.xlsx', '.xls', '.csv'):
-            info = dissolution_files.read_dissolution_file(path)
+        path, _ = QFileDialog.getOpenFileName(self, 'Import a file', '', 'Tables (*.xlsx *.xlsm *.xls *.csv *.tsv *.txt)')
+        if path:
+            self.import_file(path)
+
+    def import_file(self, path):
+        """Import a dissolution file, or another table with the sample names (for example only the dilutions)."""
+        try:
+            decimal = ask_decimal_mark(self, path)
+            if decimal is None:
+                return
+            info = dissolution_files.read_dissolution_file(path, decimal=decimal)
             if info['entries']:
                 self.apply_dissolution_file(info)
+                n = len(self.file_match['by_sequence'])
+                ui.info(self, 'The file was imported' if n else 'Nothing was changed', dissolution_files.describe(info, self.file_match))
                 return
-        decimal = 'dot'
-        if Path(path).suffix.lower() in ('.csv', '.tsv', '.txt'):
-            if not ui.ask(self, 'Decimal separator', 'Which decimal separator do the numbers in this file use?',
-                          default_yes=True, yes='Dot (0.5046)', no='Comma (0,5046)'):
-                decimal = 'comma'
-        self._load_table_source(path, decimal, label=f'file "{Path(path).name}"')
+            self._load_table_source(path, decimal, f'file "{Path(path).name}"')
+        except (OSError, ValueError) as exc:
+            ui.warn(self, f'Plasmatti cannot open {Path(path).name}', exc)
 
     def apply_dissolution_file(self, info):
         """Put the values of a dissolution file in the table (the user chose it here, so it replaces earlier values)."""
         rows, problems = self.draft_rows()
         if problems:
-            ui.warn(self, 'Correct the table first', '\n'.join(problems))
+            ui.warn(self, 'Correct the red cells first', '\n'.join(problems))
             return
         match = dissolution_files.match_dissolution(info, self.project)
         where_file = f'file "{info.get("file_name", "")}"'
@@ -3120,7 +3105,6 @@ class PreparationPanel(QWidget):
                 r.volume_ml = e['volume_ml']
             elif info.get('volume_ml') is not None:
                 r.volume_ml = info['volume_ml']
-                where += f' (volume: "{info["volume_text"]}")'
             if e.get('moisture_pct') is not None:
                 r.moisture_pct = e['moisture_pct']
             self._source(r.sequence, 'mass', where)
@@ -3129,20 +3113,19 @@ class PreparationPanel(QWidget):
                 if in_name is not None and abs(in_name - e['dilution']) > 1e-9:
                     r.dilution = None
                     self.dilution_conflicts.add(r.sequence)
-                    self._source(r.sequence, 'dilution', f'the file says {e["dilution"]:g} but the name says {in_name:g}; '
-                                                         'enter the right one')
+                    self._source(r.sequence, 'dilution', f'the file says {e["dilution"]:g}, but the name says {in_name:g}. '
+                                                         'Enter the right one.')
                 else:
                     r.dilution = e['dilution']
                     self.fixed_dilutions[r.sequence] = e['dilution']
                     self._source(r.sequence, 'dilution', where)
         self.file_info, self.file_match, self.imported_file = info, match, True
         if match['by_sequence'] and self.sample_type() is None:
-            self.type_note = 'Plasmatti chose Solid because the dissolution file gives the weighed masses. ' \
-                             'Change it if this is wrong.'
+            self.type_note = CHOSE_SOLID
             self.type_note_choice = 'Solid'
             self.solid.setChecked(True)
         elif match['by_sequence'] and self.sample_type() == 'Liquid':      # masses, but Liquid chosen: ask
-            self.type_note = 'Liquid was chosen, but the dissolution file gives weighed masses. Choose which is right.'
+            self.type_note = 'You chose Liquid, but the file contains masses. Choose the right answer.'
             self.type_note_choice = None
             self.type_group.setExclusive(False)
             self.liquid.setChecked(False)
@@ -3153,7 +3136,7 @@ class PreparationPanel(QWidget):
     def common_value(self):
         selected = sorted({i.row() for i in self.table.selectedIndexes()})
         if not selected:
-            ui.info(self, 'Select rows', 'Select the sample rows first (Ctrl-click or Shift-click).')
+            ui.info(self, 'Set value for selected rows', 'Select one or more samples in the table first.')
             return
         fields = [('Dilution factor', 'dilution')]
         if self.solid.isChecked():
@@ -3166,13 +3149,13 @@ class PreparationPanel(QWidget):
         if not ok:
             return
         field_name = dict(fields)[label]
-        text = ui.text(self, 'Set value for selected rows', f'{label} for the {len(selected)} selected sample(s):')
+        text = ui.text(self, 'Set value for selected rows', f'{label} for {len(selected)} sample{"" if len(selected) == 1 else "s"}')
         if text is None:
             return
         try:
             value = parse_cell(text, label)
             if value is None or value <= 0 and field_name != 'moisture_pct':
-                raise ValueError(f'{label} must be positive.')
+                raise ValueError(f'{label} must be larger than 0.')
             rows, problems = self.draft_rows()
             if problems:
                 raise ValueError('\n'.join(problems))
@@ -3185,21 +3168,21 @@ class PreparationPanel(QWidget):
                 self._loading = False
             self._apply_rows_to_table(preparation.with_common_value(rows, seqs, field_name, value))
         except ValueError as exc:
-            ui.warn(self, 'Value not filled in', exc)
+            ui.warn(self, 'The value was not filled in', exc)
 
     # -- commit (atomic) --
     def commit(self, source='Analyst (Preparation)'):
         """Validate everything, then apply to the project. Returns True on success."""
         missing = self.missing()
         if missing:
-            ui.warn(self, 'Preparation is not complete', 'Nothing was saved. Still needed:\n' + '\n'.join(missing))
+            ui.warn(self, 'Something is missing', '\n'.join(missing))
             return False
         sample_type = self.sample_type()
         rows, problems = self.draft_rows()
         basis = 'dry' if (sample_type == 'Solid' and self.dry.isChecked()) else 'as_weighed'
         problems = problems or preparation.validate_rows(self.project, sample_type, rows, basis)
         if problems:
-            ui.warn(self, 'Please check the preparation values', 'Nothing was saved. Please correct:\n' + '\n'.join(problems[:30]))
+            ui.warn(self, 'Please correct these values', '\n'.join(problems[:30]))
             return False
         named = self.name_dilutions
         decision = ''
@@ -3214,8 +3197,6 @@ class PreparationPanel(QWidget):
         draft = copy.deepcopy(self.project)
         if getattr(self, 'imported_file', False) and self.file_info:
             draft.extra_fields[dissolution_files.DISSOLUTION_KEY] = self.file_info
-        draft.settings.project = self.run_name.text().strip()
-        draft.settings.requester = self.requester.text().strip()
         draft.settings.report_unit = self.chosen_unit()
         type_source = None
         if sample_type != self.project.settings.sample_type or not self.project.settings.sample_type_source:
@@ -3225,72 +3206,50 @@ class PreparationPanel(QWidget):
             preparation.apply_preparation(draft, sample_type, rows, source=source + f'; {note}',
                               reporting_basis=basis, sample_type_source=type_source, reason=note)
         except ValueError as exc:
-            ui.warn(self, 'Please check the preparation values', exc)
+            ui.warn(self, 'Please correct these values', exc)
             return False
         self.committed_project = draft
         return True
 
 
-class PreparationDialog(QDialog):
-    """The sample preparation in a window of its own (opened from the Results page)."""
-    def __init__(self, project, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle('Sample preparation')
-        self.resize(1000, 640)
-        v = QVBoxLayout(self)
-        self.panel = PreparationPanel(finish_word='OK')
-        self.panel.load(copy.deepcopy(project))
-        v.addWidget(self.panel)
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        v.addWidget(buttons)
-        buttons.accepted.connect(self.ok)
-        buttons.rejected.connect(self.reject)
-        self.project = None
-
-    def ok(self):
-        if self.panel.commit('Analyst (Preparation dialog)'):
-            self.project = self.panel.committed_project
-            self.accept()
-
-
 class WavelengthChoiceDialog(QDialog):
-    """Every wavelength of every element with the numbers that decided the choice, best first; a star marks the one
-    used. For the calibration standards these are their read-back values and the average error, for the check
-    standards the score."""
+    """Every wavelength of every element with its average error, the one that is used, and why (the same words as the
+    sheet "Wavelengths" of the detailed calculations)."""
 
     def __init__(self, project, analysis, parent=None):
         super().__init__(parent)
         self.setWindowTitle('Choice of wavelengths')
         self.resize(980, 620)
         v = QVBoxLayout(self)
-        cal = analysis.calibration_scores
-        text = f'Rule: {core.channel_score_words(project, analysis)}.  \u2605 = the wavelength used for the results.'
-        note = QLabel(text)
+        note = QLabel('Plasmatti calculated the average error of the standards at each wavelength. The green wavelength is used '
+                      'for the results.')
         note.setWordWrap(True)
         v.addWidget(note)
-        levels = sorted({level for x in cal.values() for level, _ in x['standards']})
         unit = '%' if project.settings.channel_score != 'mg_l' else 'mg/L'
-        heads = (['Element', 'Wavelength', 'Used'] + [f'{level:g} mg/L reads' for level in levels]
-                 + (['Average error of the calibration standards (%)'] if cal else [])
-                 + [f'Error of the check standards ({unit})', 'Preference', 'Limit (mg/L)'])
+        solid = project.settings.sample_type == core.SOLID_CALIBRATED
+        limits = {c: (cfg.dl_mg_kg if solid else cfg.dl_mg_l) for c, cfg in project.channels.items()}
+        priorities = any(cfg.preference_order is not None for cfg in project.channels.values())
+        heads = ['Element', 'Wavelength', 'Used', f'Average error ({unit})', 'Why']
+        heads += ['Limit (mg/kg)' if solid else 'Limit (mg/L)'] if any(x is not None for x in limits.values()) else []
+        heads += ['Priority'] if priorities else []
         rows = []
         order = [e for e in (project.method_element_order or []) if e in analysis.selected_channels]
         for element in order + sorted(set(analysis.selected_channels) - set(order)):
             used = analysis.selected_channels[element]
-            on_cal = analysis.channel_basis.get(element) == 'calibration'
-            channels = [c for c, cfg in project.channels.items() if cfg.enabled and core.split_channel(c)[0] == element]
+            channels = [c for c in project.channels if core.split_channel(c)[0] == element]
 
             def rank(c):
-                value = cal[c]['score'] if on_cal and c in cal else None if on_cal else analysis.channel_scores.get(c)
-                return (value is None, value or 0.0, c)
+                value = wording.wavelength_error(project, analysis, element, c)
+                return (c != used, value is None, value or 0.0, c)
             for c in sorted(channels, key=rank):
-                back = dict(cal[c]['standards']) if c in cal else {}
-                score, cfg = analysis.channel_scores.get(c), project.channels[c]
-                rows.append((c == used, [element, c, '\u2605' if c == used else '']
-                             + [f'{back[x]:.3f}' if x in back else '-' for x in levels]
-                             + ([f'{cal[c]["score"]:.2f}' if c in cal else '-'] if cal else [])
-                             + ['-' if score is None else f'{score:.3g}', str(cfg.preference_order or '-'),
-                                numeric_text(cfg.dl_mg_l) or '-']))
+                error = wording.wavelength_error(project, analysis, element, c)
+                cells = [element, c, '\u2713' if c == used else '', '' if error is None else f'{error:.2f}' if unit == '%' else f'{error:.4f}',
+                         wording.why_wavelength(project, analysis, element, c)]
+                if any(h.startswith('Limit') for h in heads):
+                    cells.append(numeric_text(limits[c]))
+                if priorities:
+                    cells.append(str(project.channels[c].preference_order or ''))
+                rows.append((c == used, cells))
         self.table = QTableWidget(len(rows), len(heads))
         self.table.setHorizontalHeaderLabels(heads)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -3298,7 +3257,7 @@ class WavelengthChoiceDialog(QDialog):
         for i, (chosen, cells) in enumerate(rows):
             for j, value in enumerate(cells):
                 item = readonly(value)
-                if j >= 2:
+                if j in (2, 3) or j > 4:
                     item.setTextAlignment(Qt.AlignCenter if j == 2 else Qt.AlignRight | Qt.AlignVCenter)
                 if chosen:
                     font = item.font()
@@ -3306,11 +3265,8 @@ class WavelengthChoiceDialog(QDialog):
                     item.setFont(font)
                     item.setBackground(QColor('#DCFCE7'))
                 self.table.setItem(i, j, item)
-        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignCenter | Qt.TextWordWrap)
         self.table.resizeColumnsToContents()
-        for j in range(3, len(heads)):
-            self.table.setColumnWidth(j, min(130, self.table.columnWidth(j)))
-        self.table.horizontalHeader().setMinimumHeight(56)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
         v.addWidget(self.table, 1)
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.rejected.connect(self.reject)

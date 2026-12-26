@@ -370,9 +370,25 @@ def master_channels(measured, record, tol=WAVELENGTH_TOLERANCE_NM):
     return out
 
 
-NO_LIMITS_NOTE = ('No limit table was given, so the results have no reporting limit: none of them is reported as "<", and the test '
-                  'for outlying replicates, which needs a limit, is not applied. The limits depend on the instrument and the '
-                  'method, so Plasmatti does not assume them. You can add your own limit table in step 4.')
+NO_LIMITS_NOTE = ('No limits were added, so Plasmatti cannot show which results are below the limit. The limits depend on the instrument and '
+                  'the method. You can add your own limit table in Step 4.')
+
+
+def limit_table_file(project):
+    """The file name of the user's limit table that this session uses, or ''."""
+    name = str((project.method_recognition or {}).get('table_file') or '')
+    return name if Path(name).suffix else ''
+
+
+def put_away_library():
+    """Stop using the user's own library. It is renamed and not deleted, because it can contain more than the limits."""
+    own = own_library_file()
+    if own.is_file():
+        name, n = f'{own.stem} (not used){own.suffix}', 1
+        while (own.parent / name).exists():
+            n += 1
+            name = f'{own.stem} (not used {n}){own.suffix}'
+        own.rename(own.parent / name)
 
 
 def of_demo(project):
@@ -445,8 +461,8 @@ def apply_master(project, master, outcome, method):
         project.method_recognition.update(status='MASTER', label=label, source=table,
                                           message=f'None of the measured lines is in the {table[0].lower() + table[1:]}.',
                                           unmatched_channels=sorted(project.channels))
-        project.method_notes = [f'None of the measured lines is in the {table[0].lower() + table[1:]}, so the results have no '
-                                'reporting limit. You can add a limit table for these lines in step 4.']
+        project.method_notes = ['None of the wavelengths in this session is in your limit table, so Plasmatti cannot show which results are '
+                                'below the limit. You can add another table in Step 4.']
         project.decision_log.append({'action': 'no_limit_table', 'time': core.utc_now(), 'method': label})
         return
     label = name or (core.MASTER_NAME if table == core.MASTER_NAME else OWN_TABLE_NAME)
@@ -461,6 +477,7 @@ def apply_master(project, master, outcome, method):
     project.method_notes.append(f'Preference order and limits: {table[0].lower() + table[1:]}'
                                 + (f'; method name from the file names: {name}' if name else '') + '.')
     project.method_recognition['method_name'] = name
+    project.method_recognition['table_file'] = master.get('source', '') if table != core.MASTER_NAME else ''
     project.method_recognition['master'] = master.get('id', '')
     project.decision_log[-1]['action'] = 'master_table_applied'
 

@@ -2,30 +2,23 @@
 
 ## v1.0.0
 
-* First public release of Plasmatti, the version described in the article (in preparation).
-* Python package (`src/plasmatti`, 23 modules) installable with pip; the `plasmatti` command and `python -m plasmatti` start it. The data files (limit table, demonstration sessions, logo) are separate files in the package.
-* Six-step desktop wizard: import, questions, samples, calculation rules, results, and export.
-* Command-line interface (`analyze`, `history`, `methods`, `library`) and Python use without PySide6 (see the README).
-* Reads PerkinElmer Optima replicate reports (CSV and text-based PDF) and WinLab32 result databases, exports of Agilent ICP Expert, Thermo Qtegra and Teledyne Leeman software, and Plasmatti's documented CSV format.
-* Runs with standards between the samples, standards on one side only, one blank or one standard level, and runs corrected with a drift solution.
-* Grubbs' test (default; recommended in place of Dixon's by the Analytical Methods Committee, Technical Brief 69, 2015) or Dixon's Q test (both 95 %, two-sided) for outlying replicates, chosen in the calculation rules or with `--outlier-test`; results whose RSD after the blank is above 10 % are marked "needs attention".
-* The emission line of each element is chosen with the calibration standards of the instrument, read back on its calibration line (default; needs the instrument database), or with the check standards measured before and after the samples. "Choice of wavelengths" on the Results page and the sheet "Wavelength choice" show every line with the numbers that decided the choice. With the check standards, the margin for keeping the preferred wavelength can be changed in the calculation rules.
-* Results are corrected with the blanks and the standards (default), or the instrument's results are used without correction and the blanks and standards are only checked ("Instrument results with quality check"). On the command line: `--correction` and `--wavelength-choice`.
-* All dilutions of a sample are reported, and the recommended one is marked with a star for each element.
-* Synthetic demonstration sessions (liquid, solid, and other instruments' layouts) with a built-in limit table of example values (one PerkinElmer Optima instrument). These values are used only for the demos. A laboratory uses its own limits for one run or for every run (step 4, "Add your limit table", or `plasmatti library --make`; see `docs/method_library.md`). Without them, the concentrations are calculated without reporting limits, and no result is reported as "<"; imprecise (RSD above 10 %), zero or negative results are marked "needs attention".
-* Exports a review workbook, a report workbook, a Word report with every rule and calculation, a detailed calculations workbook, and a project file (described in `docs/project_file.md`) that can be reopened and recalculated. Every output file carries the citation.
-* `--make-exe` creates a standalone Windows executable; its icon is made from the logo.
-* Replicates of a sample can be excluded by hand on the Results page ("Exclude replicates by hand") or with `--exclude-replicates` on the command line. A reason is required, at least three replicates remain, and for that result Dixon's Q test is not used. The exclusion is saved in the project file (`replicate_exclusions`) and in the decision log, and shown in the explanations and the Word report.
-* The second calculation in the export (Calculations explained, Word report) has its own implementation of the Dixon and Grubbs tests (with its own table of Grubbs critical values), the RSD, the interpolation by position and the two-line test, separate from the engine. The Word report calls it "Second calculation" and says that the choice of readings is taken from the program.
-* Documentation: Dixon's test is used for results at or above the limit (as the program does); the replicate rule applies to four to ten replicates.
-* Plasmatti's Excel files name Plasmatti as author and application.
-* Thermo Qtegra exports with the concentration of each run (`ExtCal.Concentration`) give the replicates, so the replicate rules apply; a dilution set in Qtegra is taken out with `MeasuredConcentration.Average`; Excel 2003 XML workbooks (SpreadsheetML) are read; measurements without values (empty or N/A) and incomplete runs are named in the import notes.
-* Agilent ICP Expert worksheets (`.esws`) are read directly, without an export (`docs/agilent_worksheets.md`). A worksheet that is incomplete or was changed is refused with the reason.
-* For an element without standards (a run corrected with a drift solution), a line without a clear drift reading, or without values for most samples, is not chosen when another line has them.
-* "Demos of other instruments" opens the chosen demo in the window (before, the liquid demo was loaded instead), and an invented Agilent worksheet (raw file) is a fifth demo.
-* Lines measured more than once in every solution (two views, or two internal standards) are all kept and numbered; before, only the first was used. Exports without a time are divided into solutions by the repeated order of their lines, so a solution with a line measured twice is no longer split.
-* The dilution written in an Agilent export is used where it fits the numbers, instead of one worked out from rounded concentrations.
-* An internal standard given in percent in a Qtegra export no longer turns a run of solutions into a run of solids.
-* An export of another instrument that gives no unit for its concentrations is no longer refused: the user is asked for the unit (`--unit` on the command line), and the import notes say which unit was given. An export that holds only zeros without a unit (a run that was not calibrated in the instrument software) is refused with this reason.
-* A real run (anonymised, 86 samples) with its processing by hand and by Plasmatti, in `examples/real`.
-* 192 automatic tests, run on Python 3.10, 3.13 and 3.15.
+First public release of Plasmatti, the version described in the article (in preparation).
+
+* Desktop program with six steps: import, questions, samples, calculation rules, results and export. Plasmatti also works from
+  the command line and from Python, without the window.
+* Reads Agilent ICP Expert (worksheets and exports), PerkinElmer WinLab32 (database and replicate reports as CSV or PDF),
+  Teledyne Leeman Prodigy (exports), Thermo Qtegra (exports), and other tables after you describe their columns once.
+* The same calculation rules for every instrument. Blanks and standards can be measured before, between and after the samples, or
+  on one side only.
+* Correction with a calibration line (default) or with one standard, or no correction.
+* Grubbs' test (default) or Dixon's Q test for outlying replicates (95 %, two-sided). The replicates can also be chosen by hand,
+  with a reason.
+* The wavelength of each element is chosen with the calibration standards of the instrument or with the standards measured with the
+  samples.
+* Your own limits for one session or always. Plasmatti also calculates without limits.
+* Different dilutions of one sample are compared, and one is recommended for each element.
+* Exports two Excel files with the results, an Excel file with all numbers, a Word document that explains the calculation, and a
+  project file. Each file contains the citation. The export calculates each result a second time with separate code.
+* Two demo sessions with invented data, and one real session (anonymized) in `examples/real`.
+* `--make-exe` creates a Windows program that works without Python.
+* Automatic tests for Python 3.10, 3.13 and 3.15.

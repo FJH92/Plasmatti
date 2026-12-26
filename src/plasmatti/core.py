@@ -42,6 +42,7 @@ APP_VERSION = '1.0.0'
 
 APP_DEVELOPER_TEXT = ('Plasmatti was developed by the Laboratory of High Temperature Processes and Materials '
                       'at \u00c5bo Akademi University, Finland.')
+APP_WEB = 'https://github.com/FJH92/Plasmatti'
 APP_PAPER_TITLE = 'Plasmatti: An open-source desktop application for automated processing of ICP-OES data'
 # Plain-text citation (export files) and rich text (screen). Update when the paper is published.
 APP_CITATION_TEXT = ('Farzad Jafarihonar, Luis Bezerra and Emil Vainio, '
@@ -60,6 +61,7 @@ GENERIC_ELEMENTS = {
 # Result-status categories shared by GUI, CLI and export.
 ATTENTION_FLAGS = ('HIGH_RSD', 'HIGH_CORRECTED_RSD', 'NEGATIVE', 'SUMMARY_ONLY', 'MISSING_SD', 'REVIEW', 'ONE_STANDARD', 'OTHER_WAVELENGTH', 'OTHER_BLANK',
                    'DILUTIONS_DIFFER')
+NOT_CALCULATED = 'Not calculated'          # shown in place of the number
 CATEGORY_LABELS = {'ok': 'OK', 'below_limit': 'Below reporting limit',
                    'attention': 'Needs attention', 'blocked': 'Blocked (not calculated)'}
 
@@ -98,7 +100,7 @@ def finite_positive(value: float, label: str) -> float:
         raise ValueError(f'{label} is missing.')
     number = float(value)
     if not math.isfinite(number) or number <= 0:
-        raise ValueError(f'{label} must be a finite positive number.')
+        raise ValueError(f'{label} must be a number above 0.')
     return number
 
 
@@ -266,13 +268,13 @@ class RunSettings:
     replicate_rule: str = 'grubbs'
     # 'calibration': the wavelength whose calibration standards are read back best on the instrument's own line, mean
     #                |back - L| / L x 100 without the blank (default); 'percent' is used when the file has none.
-    # 'percent': check standards measured with the samples, mean |S - L| / L x 100, with the preference order;
+    # 'percent': standards measured with the samples, mean |S - L| / L x 100, with the preference order;
     # 'mg_l': the same with mean |S - L| in mg/L.
     channel_score: str = 'calibration'
     # Reporting unit; '' = mg/L for liquids, mg/kg for solids.
     report_unit: str = ''
     # 'master': preference and limits from the limit table of the library for every run (default);
-    # 'method_table': the run's own method table from the library (earlier behaviour).
+    # 'method_table': the run's own method table from the library (earlier behavior).
     method_source: str = 'master'
 
 
@@ -477,32 +479,39 @@ def excluded_replicates(assignment, channel) -> List[int]:
     return sorted({int(i) for i in entry.get('replicates', [])})
 
 
+def replicates_by_hand(assignment, channel):
+    """The user's own choice of replicates for this measurement and wavelength ({'replicates', 'reason'}, where
+    'replicates' are the numbers that are not used and can be empty), or None when the outlier test decides."""
+    return (getattr(assignment, 'replicate_exclusions', None) or {}).get(channel)
+
+
 def exclude_replicates(project, sequence, channel, replicates, reason, time=None):
     """Exclude replicates of one sample measurement at one wavelength by hand (numbers from 1), with a reason.
-    An empty list keeps all replicates again. The decision is written to the decision log. At least three
-    replicates must remain, and a reason is required."""
+    An empty list with a reason uses all replicates, also one that the test would remove. An empty list without a reason
+    gives the choice back to the outlier test. The decision is written to the decision log. At least three replicates
+    must remain."""
     assn = project.assignments[sequence]
     if assn.role != 'Sample':
-        raise ValueError('Replicates can be excluded by hand only for samples.')
+        raise ValueError('Only the replicates of samples can be chosen by hand.')
     reading = _reading_lookup(project.readings).get((sequence, channel))
     if reading is None or not reading.replicates:
-        raise ValueError('This measurement has no exported replicates at this wavelength.')
+        raise ValueError('The file contains no replicates for this measurement at this wavelength.')
     numbers = sorted({int(i) for i in replicates})
     n = len(reading.replicates)
     if any(i < 1 or i > n for i in numbers):
         raise ValueError(f'Replicate numbers must be between 1 and {n}.')
     if n - len(numbers) < MIN_KEPT_REPLICATES:
-        raise ValueError(f'At least {MIN_KEPT_REPLICATES} replicates must remain.')
+        raise ValueError(f'At least {MIN_KEPT_REPLICATES} replicates must stay.')
     reason = (reason or '').strip()
     if numbers and not reason:
-        raise ValueError('Give a reason for excluding a replicate.')
-    if numbers:
+        raise ValueError('Write the reason.')
+    if reason:
         assn.replicate_exclusions[channel] = {'replicates': numbers, 'reason': reason}
     else:
         assn.replicate_exclusions.pop(channel, None)
     project.decision_log.append({'action': 'replicate_exclusion', 'time': time or utc_now(), 'sequence': sequence,
                                  'channel': channel, 'replicates': numbers,
-                                 'reason': reason if numbers else 'All replicates kept again'})
+                                 'reason': reason or 'Back to automatic'})
 
 
 def filter_replicates(reading: Reading, rsd_limit: Optional[float] = None, enabled: bool = True,
@@ -639,6 +648,16 @@ def _scope_elements(assignment: Assignment) -> List[str]:
     return [x for x in re.split(r'[,+;\s]+', assignment.standard_element) if x]
 
 
+def standard_contents(assignment: Assignment) -> str:
+    """What a standard contains, with the real concentrations: "Ca 100, Mg 25" (empty for other solutions)."""
+    if assignment.role != 'Standard' or assignment.standard_level is None:
+        return ''
+    if assignment.standard_element == '*':
+        return f'All elements {float(assignment.standard_level):g}'
+    return ', '.join(f'{el} {float(assignment.standard_level) * assignment.standard_multipliers.get(el, 1.0):g}'
+                     for el in _scope_elements(assignment) if el != '?')
+
+
 def _scope_contains(assignment: Assignment, element: str) -> bool:
     return assignment.standard_element == '*' or element in _scope_elements(assignment)
 
@@ -647,7 +666,10 @@ def _standards_plain(project: Project, element: str, channel: str, sample_min: i
                      book: Dict[Tuple[int, str], Reading], blank_override: Optional[Dict[str, int]] = None
                      ) -> Dict[float, Tuple[Tuple[int, float], Tuple[int, float]]]:
     """Use element-specific preparations first, otherwise a documented group.
-    Standards require a standard blank in the SAME before/after region.
+    The standard blank is the one measured before the standard on the same side of the samples, or the last blank
+    before it when that side has none (a run with one blank). A level is used with its readings before and after the
+    samples. A level that was measured on one side only, by the design of the run, is used with that reading for both
+    sides (no drift can be corrected; the analyst is asked first).
     All levels are read from actual preparations; stock concentration is not
     substituted for the nominal concentration of a measured vial.
     """
@@ -660,11 +682,10 @@ def _standards_plain(project: Project, element: str, channel: str, sample_min: i
             continue
         by_level[lvl].append(a)
     blanks_all = [b for b in project.assignments.values() if b.role in ('Standard blank', 'Both blanks')]
-    vendor = bool((project.source_comparison or {}).get('export_profile'))
-    if vendor and not blanks_all:
+    if not blanks_all:
         blanks_all = [b for b in project.assignments.values() if b.role == 'Sample blank']
     uncorrected = project.settings.correction_model == 'instrument'
-    output = {}
+    output, one_sided = {}, {}
     for lvl, candidates in sorted(by_level.items()):
         corrected = []
         for side in ('before', 'after'):
@@ -685,8 +706,7 @@ def _standards_plain(project: Project, element: str, channel: str, sample_min: i
                 else:
                     blanks = [b for b in blanks_all if b.sequence < a.sequence
                               and (b.sequence < sample_min if side == 'before' else b.sequence > sample_max)]
-                    if not blanks and vendor:
-                        # exports of other instruments: runs often have one blank for the whole run
+                    if not blanks:             # a run with one blank: it serves these standards too
                         blanks = [b for b in blanks_all if b.sequence < a.sequence]
                     if not blanks:
                         continue
@@ -707,11 +727,12 @@ def _standards_plain(project: Project, element: str, channel: str, sample_min: i
                 corrected.append(val)
         if len(corrected) == 2:
             output[lvl] = (corrected[0], corrected[1])
-        elif len(corrected) == 1 and vendor:
-            # standards on one side of these samples only (for example samples after the last check standard):
-            # the same reading is used on both sides, so no drift between them can be corrected
-            output[lvl] = (corrected[0], corrected[0])
-    return output
+        elif len(corrected) == 1 and not (any(a.sequence < sample_min for a in candidates)
+                                          and any(a.sequence > sample_max for a in candidates)):
+            # measured on one side of these samples only (for example samples after the last standard)
+            one_sided[lvl] = (corrected[0], corrected[0])
+    output.update(one_sided)
+    return dict(sorted(output.items()))
 
 
 def _has_value(r) -> bool:
@@ -815,7 +836,8 @@ def standard_pair_problems(project: Project, element: str, channel: str, sample_
     unit = 'mg/L'
     out = []
     usable = _standards_for_element(project, element, channel, sample_min, sample_max, book)
-    blanks_all = [b for b in project.assignments.values() if b.role in ('Standard blank', 'Both blanks')]
+    blanks_all = ([b for b in project.assignments.values() if b.role in ('Standard blank', 'Both blanks')]
+                  or [b for b in project.assignments.values() if b.role == 'Sample blank'])
     for lvl in _planned_levels(project, element):
         if lvl in usable:
             continue
@@ -830,6 +852,7 @@ def standard_pair_problems(project: Project, element: str, channel: str, sample_
             a = min(cs, key=lambda x: abs(x.sequence - (sample_min if side == 'before' else sample_max)))
             blanks = [b for b in blanks_all if b.sequence < a.sequence
                       and (b.sequence < sample_min if side == 'before' else b.sequence > sample_max)]
+            blanks = blanks or [b for b in blanks_all if b.sequence < a.sequence]      # as in _standards_plain
             if not blanks:
                 out.append(f'the {lvl:g} {unit} standard {label} the samples has no standard blank measured before it')
                 continue
@@ -868,7 +891,7 @@ def standard_pair_problems(project: Project, element: str, channel: str, sample_
 
 
 def _planned_levels(project: Project, element: str) -> List[float]:
-    """The standard levels labelled for this element (whether or not their readings are usable)."""
+    """The standard levels labeled for this element (whether or not their readings are usable)."""
     levels = set()
     for a in project.assignments.values():
         if a.role == 'Standard' and a.standard_level is not None and _scope_contains(a, element):
@@ -881,7 +904,7 @@ def _planned_levels(project: Project, element: str) -> List[float]:
 def _low_only_level(ctx, element: str) -> Optional[float]:
     planned = _planned_levels(ctx.project, element)
     if len(planned) == 1:
-        # The run has one standard level for this element (a single check standard, as in many runs of other
+        # The run has one standard level for this element (a single standard, as in many runs of other
         # laboratories): the line goes through the blank and this standard, by the run's design.
         channels = [c for c, cfg in ctx.project.channels.items() if cfg.enabled and split_channel(c)[0] == element]
         return planned[0] if any(sorted(ctx.standards(element, c)) == planned for c in channels) else None
@@ -967,7 +990,7 @@ def screen_category(r):
 
 SCREEN_LABELS = {'ok': 'Measured', 'below_limit': 'Below limit', 'attention': 'Needs attention',
                  'blocked': 'Not calculated'}
-CATEGORY_COLOURS = {'ok': ('#FFFFFF', '#0F172A'), 'below_limit': ('#F1F5F9', '#64748B'),
+CATEGORY_COLORS = {'ok': ('#FFFFFF', '#0F172A'), 'below_limit': ('#F1F5F9', '#64748B'),
                     'attention': ('#FFEBD2', '#7C2D12'), 'blocked': ('#FDE2E2', '#7F1D1D')}
 
 
@@ -1252,8 +1275,8 @@ class CorrectionContext:
 
 
 READBACK_KEY = 'calibration_readback'
-NO_READBACK_NOTE = ('The file has no calibration standards, so the wavelengths were chosen with the check standards measured '
-                    'before and after the samples.')
+NO_READBACK_NOTE = ('The file has no calibration standards, so the wavelengths were chosen with the standards measured '
+                    'with the samples.')
 
 
 def calibration_scores(project: Project) -> Dict[str, Dict[str, Any]]:
@@ -1321,8 +1344,8 @@ def choose_channels(project: Project, context: Optional[CorrectionContext] = Non
     """Choose the wavelength of each element from the standards of the run.
 
     With the rule 'calibration' it is the wavelength whose calibration standards are read back best on the instrument's
-    own line (_choose_on_calibration); an element without calibration standards in the file uses the check standards.
-    With the check standards, each wavelength gets a score (the average error of the standards, in % or in mg/L as
+    own line (_choose_on_calibration); an element without calibration standards in the file uses the standards measured with the samples.
+    With the standards measured with the samples, each wavelength gets a score (the average error of the standards, in % or in mg/L as
     the rules say), and the best preference-1 wavelength is used unless its score is worse than the best preference-2
     wavelength by more than the margin `settings.relative_preference_tolerance`. A wavelength chosen by the
     analyst is always used. Returns (chosen wavelength per element, check-standard score per wavelength, notes);
@@ -1368,14 +1391,14 @@ def choose_channels(project: Project, context: Optional[CorrectionContext] = Non
             continue
         usable = [c for c in channels if scores[c] is not None]
         if calibration:
-            # without correction a wavelength does not need the check standards
+            # without correction a wavelength does not need the standards measured with the samples
             best = _choose_on_calibration(project, channels, channels if uncorrected else usable, calibration)
             if best is not None:
                 selected[element], basis[element] = best, 'calibration'
                 continue
             if usable:
                 warnings.append(f'{element}: no usable wavelength has calibration standards in the file; the wavelength '
-                                'was chosen with the check standards.')
+                                'was chosen with the standards measured with the samples.')
         if usable and ctx.low_only(element) is not None:
             warnings.append(f'{element}: only the {ctx.low_only(element):g} mg/L standard is usable on every wavelength '
                             '(the higher standard has no usable value); wavelength chosen on that standard.')
@@ -1533,11 +1556,12 @@ def _correct_sample(reading: Reading, project: Project, book: Dict[Tuple[int, st
                     context: Optional[CorrectionContext] = None, allow_removal: bool = True):
     assn = project.assignments[reading.sequence]
     summary_basis = project.settings.statistics_basis == 'instrument_when_unfiltered'
+    by_hand = replicates_by_hand(assn, reading.channel)
     manual = excluded_replicates(assn, reading.channel)
     if manual and not reading.replicates:
         raise ValueError('Replicates were excluded by hand, but this measurement has no exported replicates.')
     kept, ids, removed, initial, final = filter_replicates(reading, project.settings.rsd_limit,
-                                                           project.settings.auto_filter and allow_removal, summary_basis,
+                                                           project.settings.auto_filter and allow_removal and by_hand is None, summary_basis,
                                                            rule=project.settings.replicate_rule, excluded=manual)
     notes = list(reading.import_notes)
     if split_channel(reading.channel)[2].startswith('unknown'):
@@ -1564,6 +1588,9 @@ def _correct_sample(reading: Reading, project: Project, book: Dict[Tuple[int, st
         reason = (assn.replicate_exclusions.get(reading.channel) or {}).get('reason', '')
         notes.append('Excluded by the analyst: replicate ' + ', '.join(map(str, removed)) + (f' ({reason})' if reason else '')
                      + f'; {replicate_test_name(project.settings.replicate_rule)} is not used for this result.')
+    elif by_hand is not None:
+        notes.append(f'All replicates used by the analyst ({by_hand.get("reason", "")}); '
+                     f'{replicate_test_name(project.settings.replicate_rule)} is not used for this result.')
     elif removed:
         notes.append(f'{replicate_test_name(project.settings.replicate_rule)} (95 %) removed replicate '
                      + ', '.join(map(str, removed)) + '.')
@@ -1574,8 +1601,7 @@ def _correct_sample(reading: Reading, project: Project, book: Dict[Tuple[int, st
     basis = 'instrument summary (unfiltered)' if summary_basis and not removed and reading.instrument_mean is not None else 'exported retained replicates'
     if project.settings.correction_model == 'instrument':
         return _uncorrected(reading, project, book, context, kept, ids, removed, initial, final, raw, sd, notes, basis)
-    b0, b1 = _bracket_samples(project.assignments, reading.sequence, ('Sample blank', 'Both blanks'),
-                              one_side=bool((project.source_comparison or {}).get('export_profile')))
+    b0, b1 = _bracket_samples(project.assignments, reading.sequence, ('Sample blank', 'Both blanks'), one_side=True)
     if (b0, reading.channel) not in book or (b1, reading.channel) not in book:
         raise ValueError('Required sample blank/channel missing.')
     if b0 == b1:
@@ -1845,16 +1871,13 @@ def analyze(project: Project) -> Analysis:
             if limit is not None and not (solid and project.settings.limit_policy == 'sample_specific'):
                 if project.settings.dilution_limit_policy == 'scale_with_dilution':
                     limit *= assn.dilution
-            # The outlier test is used only for results at or above the limit: decided on the result
+            # With a limit, the outlier test is used only for results at or above it: decided on the result
             # WITHOUT removal (near zero a high scatter is normal and removal would mean nothing).
-            # Without a limit it cannot be shown that the result is above it, so nothing is removed (V10).
+            # Without a limit, every result is tested.
             if project.settings.replicate_rule in REPLICATE_RULES and d['removed'] and not excluded_replicates(assn, ch):
                 d0 = _correct_sample(r, project, book, first, last, ctx, allow_removal=False)
                 test = replicate_test_name(project.settings.replicate_rule)
-                if limit is None:
-                    d = d0
-                    d['notes'].append(f'No limit for this wavelength: {test} not applied; all replicates kept.')
-                elif d0['mean'] * mult < limit:
+                if limit is not None and d0['mean'] * mult < limit:
                     d = d0
                     d['notes'].append(f'Below the limit: {test} not applied; all replicates kept.')
             cand = {k: d.get(k) for k in ('low_candidate', 'high_candidate', 'threshold')}
@@ -1933,7 +1956,7 @@ def analyze(project: Project) -> Analysis:
             sd = sd * uf if sd is not None else None
             limit = limit * uf if limit is not None else None
         if 'BLOCKED' in flags:
-            display, sd_display = 'BLOCKED', NO_SD
+            display, sd_display = NOT_CALCULATED, NO_SD
         elif any(f.startswith('BELOW_') for f in flags):
             if solid and project.settings.limit_policy == 'sample_specific':
                 # a limit calculated for this sample (LOQ x V / m x d): rounded with the result rule

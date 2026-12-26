@@ -34,19 +34,16 @@ def demo_checksums():
 
 
 def demo_folder(kind='liquid'):
-    """The temporary folder in which a demo session of `kind` (liquid, solid or vendor) is written."""
+    """The temporary folder in which a demo session of `kind` (liquid or solid) is written."""
     return _Path(_tempfile.gettempdir()) / 'Plasmatti_demo' / ('Demo session (' + kind + ')')
 
 
 def extract_demo(kind='liquid'):
-    """Write a demo session to a temporary folder (only files that are missing or differ).
-    The solid demo uses the same measurement file as the liquid one."""
+    """Write a demo session to a temporary folder (only files that are missing or differ)."""
     folder = demo_folder(kind)
     folder.mkdir(parents=True, exist_ok=True)
     prefix = 'demo/' if kind == 'liquid' else 'demo_' + kind + '/'
     wanted = {key[len(prefix):]: key for key in data_names() if key.startswith(prefix)}
-    if kind == 'solid':
-        wanted.setdefault('Demo session replicates as csv.csv', 'demo/Demo session replicates as csv.csv')
     for name, key in wanted.items():
         target = folder / name
         raw = data_file(key)

@@ -10,9 +10,7 @@ import datetime as _dt
 import math
 import os
 import re
-import shutil
 import sys
-import tempfile
 
 from PySide6.QtCore import QPointF
 from PySide6.QtCore import QRectF
@@ -24,6 +22,7 @@ from PySide6.QtGui import QBrush
 from PySide6.QtGui import QColor
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtGui import QFont
+from PySide6.QtGui import QFontMetrics
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtGui import QIcon
 from PySide6.QtGui import QPainter
@@ -47,7 +46,6 @@ from PySide6.QtWidgets import QLayout
 from PySide6.QtWidgets import QLineEdit
 from PySide6.QtWidgets import QListWidget
 from PySide6.QtWidgets import QListWidgetItem
-from PySide6.QtWidgets import QMenu
 from PySide6.QtWidgets import QPlainTextEdit
 from PySide6.QtWidgets import QPushButton
 from PySide6.QtWidgets import QScrollArea
@@ -56,7 +54,6 @@ from PySide6.QtWidgets import QTabWidget
 from PySide6.QtWidgets import QTableWidget
 from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QTextBrowser
-from PySide6.QtWidgets import QToolButton
 from PySide6.QtWidgets import QToolTip
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
@@ -66,6 +63,8 @@ from PySide6.QtWidgets import QWizardPage
 from .. import resources
 from .. import core
 from .. import vendor_exports
+from .. import wording
+from .. import word_report
 from .. import winlab_db
 from .. import spectra
 from .. import importers
@@ -99,145 +98,85 @@ def step_title(page):
     """The title of a step, for example "Step 2 of 6: Questions"."""
     name = dict(STEPS)[page]
     return f'Step {STEP_NUMBER[page]} of {len(STEPS)}: {name}'
+INSTRUMENT_FILTER = 'Instrument files (*.mdb *.esws)'
+EXPORT_FILTER = 'Exported files (*.csv *.txt *.xlsx *.xlsm *.xls *.xml *.pdf)'
+PROJECT_FILTER = 'Plasmatti projects (*.plasmatti.json *.plasmati.json)'       # the second name is that of version 1.0.0
 QWIDGETSIZE_MAX = 16777215          # Qt's 'no maximum size'
 
 IMPORT_HELP = (
-    '## This page\n'
-    'Add the files of one instrument session. A session is everything the instrument measured in one go from one '
-    'autosampler tray: blanks, standards and samples. Do not mix files from different sessions.\n\n'
-    '## Open instrument database (.mdb)\n'
-    'The instrument keeps all its results in one file, results.mdb, with one data set per day. Choose this file and '
-    'then the day of the session. Plasmatti reads the samples of that day with every replicate, exactly the values '
-    'the instrument reports (the same numbers as its CSV export), and the instrument\'s messages, for example '
-    'saturation. The file is only read, never changed. The instrument\'s own calibration solutions are not imported.\n'
-    'The sample names are read from the database too: section 2 shows how many there are, and "Show and edit '
-    'sample names" opens them in a table. A name can be edited there (the database is not changed; where a name '
-    'was edited, the results show both names), names can be loaded from an autosampler file by tray position, and '
-    'the table can be saved as an autosampler file (Excel) for the session folder. The database does not hold the '
-    'masses of solid samples: add the dissolution file as before. The results are saved by default in the folder '
-    'of the dissolution file, otherwise in Documents.\n\n'
-    '## Other formats\n'
-    'The export with all readings of every solution. The PerkinElmer CSV is recommended. A PDF report also works if '
-    'its text can be selected (not a scanned image). If you add both, Plasmatti uses the CSV and does not read the '
-    'PDF.\n\n'
-    'You can also choose an Excel file (XLS, XLSX or XLSM). Plasmatti checks what is inside and tells you what it '
-    'found. AVG and AVG+STDEV reports are used as checks only. A file with corrected or edited results is not used as '
-    'measurements.\n\n'
-    '## Exports of other instruments\n'
-    'The CSV, TXT or Excel export of another instrument\'s software can be used too. Plasmatti recognises the exports '
-    'of Agilent ICP Expert and Thermo Qtegra, and tables with usual column names (for example Teledyne Leeman '
-    'Prodigy), by itself. For any other layout it shows the file and asks once which rows and columns hold the '
-    'solution names, the emission lines, the concentrations and, if given, the standard deviations, the single '
-    'replicates and the standards\' concentrations. It checks the choice on the whole file and remembers it for the '
-    'next file with the same columns.\n'
-    'Emission lines can be written in the usual ways ("Ca 317.933 nm", "Ca 317.933 (Axial)", "Be 234.861 {144} '
-    '(Radial)"). Concentrations in ppb or µg/L are converted to mg/L, and amounts of substance (µM, mM) with the '
-    'standard atomic weights. Concentrations in the solid (%, mg/kg) mean that the instrument was calibrated with solid '
-    'standards: the sample type is then "Solid, calibrated with solid standards", and only the dilution is applied. '
-    'Rows named "name - 1", "name - 2" and so on are joined into one measurement with these replicates. '
-    'When the export gives the standards\' '
-    'concentrations, those solutions are the standards (repeats with the same name too), and a solution whose name '
-    'only looks like a standard becomes a question. When the export has only the mean and standard deviation of each '
-    'measurement, the replicate rules (Dixon\'s or Grubbs\' test) cannot be applied, and the results say so.\n'
-    'The run can have standards before, between and after the samples: each sample is corrected with the standards '
-    'nearest before and after it, and the samples after the last standards with those standards alone. One standard '
-    'level and one blank for the whole run are enough; the results say when they were used.\n'
-    'A run without standards of an element can be corrected with a drift solution: a solution measured again '
-    'through the run (named "DRIFT", or given the role "Drift solution" in the Identification window). Its concentration '
-    'need not be known. The instrument\'s own calibration is then kept, and each sample and blank is multiplied by '
-    'the first drift reading divided by the drift reading at its position (ODP Technical Note 29). A drift reading '
-    'that is not clearly measured is not used.\n\n'
-    '## Autosampler file (optional)\n'
-    'It lists the sample name for each tray position (XLS, XLSX or CSV). You need it only if the measurement files '
-    'have no real sample names, for example if the samples appear as "Position 5" or "Entry 5". If you add it, '
-    'Plasmatti compares its names with the instrument\'s names and asks you when they differ.\n\n'
-    '## Dissolution file (optional; only for solid samples)\n'
-    'The sheet made when the solid samples were weighed and dissolved (XLS, XLSX or CSV). Plasmatti reads the weighed '
-    'mass of each sample and, when they are given, the final volume, the dilution and the moisture, and fills them in '
-    'on the Samples page (step 3). If the file is in the same folder as the measurement file, Plasmatti finds it by '
-    'itself.\n'
-    'The table can start anywhere in the sheet: Plasmatti looks for a sample column and a mass column, for example '
-    '"Sample" and "Weight (g)"; other columns (bomb, reagents) are ignored. The final volume can be a column or written '
-    'once above the table, for example "to 50 ml". Rows without a mass ("xxx", empty, for example a blank) are skipped. '
-    'The samples are matched by their exact name, also when the instrument name has a dilution added ("Algae 1:10" for '
-    '"Algae").\n'
-    'Plasmatti never guesses: a column without a unit, a name that appears twice, or two different volumes are '
-    'reported in step 3 and not used, and anything that could not be read is asked there.\n\n'
-    '## Other buttons\n'
-    'Liquid demo and Solid demo open invented example sessions (no real measurements) made to show every option of '
-    'Plasmatti: water samples, or solid samples with a dissolution file (masses, "to 50 ml") and results in mg/kg. '
-    'Each demo folder holds a description (ABOUT_DEMO.txt). "Demos of other instruments" opens the same invented run '
-    'in the file layouts of other instruments\' software.\n'
-    'Choosing a measurement file from another folder starts a new session: the autosampler, dissolution and other '
-    'files of the previous session are removed, and the ones next to the new file are used. A file from the same '
-    'folder (for example the PDF of the same run) keeps what is already chosen.\n\nMore options: '
-    'open a saved project '
-    '(Project.plasmati.json from an earlier export), choose a folder with the files of one session, choose a session '
-    'from a ZIP file.\n\n'
-    '## If something goes wrong\n'
-    '"The PDF cannot be read": it is a scanned image; export the CSV from the instrument software instead.\n'
-    'The samples are called "Position 5" or "Entry 5": add the autosampler file of the session.\n'
-    '"The tray positions do not match": the autosampler file belongs to another session.')
+    '## What to do here\n'
+    '1. Add the file with the measurements of one session. Do not mix files of different sessions.\n'
+    '2. Add the dissolution file if your samples are solid.\n'
+    '3. Click Next.\n'
+    '## Which button should I use?\n'
+    '| Open instrument file | The file of the instrument software itself, for example results.mdb of WinLab32 or a worksheet '
+    '(.esws) of ICP Expert. If the file contains several sessions, you choose one.\n'
+    '| Open other formats | A file that you exported from the instrument software, as CSV, TXT, Excel or PDF.\n'
+    '| Remove selected | Remove the file that is selected in the list.\n'
+    '## What must the file contain?\n'
+    'The concentrations of the measured solutions, with the blanks and the standards. The instrument software must not have used '
+    'a dilution, a volume or a mass before, because you enter them in Step 3.\n'
+    'A file with every replicate is best. If the file contains only averages, Plasmatti cannot look for outlying replicates.\n'
+    'A PDF works only if it is a PerkinElmer replicate report and you can select its text. For other instruments, export a CSV or '
+    'Excel file.\n'
+    'If Plasmatti does not know the layout of your file, it asks you what the columns mean. It remembers your answer.\n'
+    '## Autosampler file\n'
+    'You need it only if the measurement file shows positions, for example "Position 5", and no sample names. It is a table with the '
+    'tray positions and the names.\n'
+    '## Dissolution file\n'
+    'A table with the name and the mass of each solid sample. It can also contain the volume, the dilution and the moisture.\n'
+    'If the autosampler file or the dissolution file is in the same folder as the measurement file, Plasmatti finds it. For an '
+    'instrument file with several sessions, add the dissolution file yourself.\n'
+    '## The other buttons\n'
+    '| Liquid demo, Solid demo | Try Plasmatti with invented data.\n'
+    '| Open saved project | Continue with a project that you saved before.\n'
+    '| Remove all files | Start again.')
 
 QUESTIONS_HELP = (
-    '## This page\n'
-    'Plasmatti identifies the samples, blanks and standards by itself. This page lists only what it could not decide '
-    'safely. If there is nothing to ask, it says "No questions" and you simply click Next.\n\n'
-    '## Questions\n'
-    'Read the question and its explanation, then click the button with your answer. Each explanation says what each '
-    'answer does. Your answers are saved with the project, with the time, and are listed in the export.\n\n'
-    '## Problems\n'
-    'Plasmatti cannot continue until a problem is fixed. The text of the problem says how: usually with its own '
-    'button, with the Identification or Method button at the bottom of this page, or by importing the files again '
-    'in step 1.\n\n'
-    '## Identification and Method\n'
-    'Identification shows the role Plasmatti gave every measurement (sample, blank, standard, rinse) and lets you '
-    'change it. Method shows the method name and the wavelengths with their priority and limit.\n\n'
-    '## Good to know\n'
-    '"No reporting limit": you have not given a limit for that wavelength, so Plasmatti cannot tell whether a result is '
-    'below the limit. Plasmatti never guesses a limit. You can add your own limit table in step 4.\n'
-    'Answering the questions identifies the measurements; it does not approve the quality of the results.')
+    '## What to do here\n'
+    'Plasmatti recognizes the samples, blanks and standards by their names. It asks you only when it is not sure. Answer all '
+    'questions, then click Next.\n'
+    '## Which type should I choose?\n'
+    '| Sample | Your own solution. Its results are shown at the end.\n'
+    '| Sample blank | Prepared like the samples, but without a sample. It is subtracted from the samples.\n'
+    '| Standard | A solution with a known concentration, measured to correct the results.\n'
+    '| Standard blank | The blank of the standards. It is subtracted from the standards.\n'
+    '| Blank for samples and standards | One blank that is used for both.\n'
+    '| Drift solution | A solution that is measured again and again to follow changes of the instrument.\n'
+    '| Do not use | Everything else, for example a rinse.\n'
+    '## What if there is a problem?\n'
+    'A problem means that something is missing. Click "Change a measurement" if Plasmatti recognized a solution wrongly. '
+    'Otherwise, go back to Step 1 and add the right file.\n'
+    '## The two buttons at the bottom\n'
+    '| Show all measurements | A list of all solutions. You can change each one.\n'
+    '| Wavelengths and limits | Choose the wavelengths that Plasmatti can use, and enter their limits.')
 
 PREPARATION_HELP = (
-    '## This page\n'
-    'The instrument files do not say how the samples were prepared. Plasmatti needs this to turn the measured '
-    'concentration into the result, and it never guesses it. Answers that are already known (for example in the demo '
-    'or in a saved project) are filled in; check them and click Next.\n\n'
-    '## Liquid or solid, and the unit\n'
-    'Liquids are reported per litre of the sample solution (mg/L by default; also µg/L or g/L). Solids are reported per '
-    'kilogram of sample (mg/kg by default; also mg/100 g, g/kg, % (w/w) or µg/kg) and need the weighed mass and the '
-    'final volume of each sample:\n'
-    'mg/kg = mg/L × final volume (mL) ÷ mass (g) × dilution.\n'
-    'On a dry basis, the mass is first corrected with the measured moisture.\n\n'
-    '## Dilution\n'
-    'If a sample was diluted again before it was measured (for example 1 mL made up to 10 mL = factor 10), Plasmatti '
-    'multiplies its result by that factor. A factor of 1 means not diluted. If a sample name contains a dilution such '
-    'as "1:10", Plasmatti fills it in for that sample, and your answer to the dilution question is for the other '
-    'samples. You can change any factor in the table.\n\n'
-    '## The table\n'
-    'The table shows every value that goes into the calculation: the dilution and, for solids, the mass, the final '
-    'volume and (on a dry basis) the moisture. The last column says where each value came from: the sample name, a '
-    'saved answer, a pasted table, a file, or typed in the table. Plasmatti never fills in a value it has not found. '
-    'Questions that still need an answer have an orange border, and empty cells that need a value are orange. The '
-    'tools above the table fill it: "Import a file" (a dissolution file or another table), "Paste from Excel", '
-    '"Same volume for all" and "Set value for selected rows".\n\n'
-    '## The limit of each result\n'
-    'The limit (LOQ) of a wavelength is in mg/L of the solution that was measured. It is converted to the sample in '
-    'the same way as the result:\n'
-    '    liquid:   limit = LOQ × dilution\n'
-    '    solid:    limit (mg/kg) = LOQ (mg/L) × final volume (mL) ÷ mass (g) × dilution\n'
-    'Example: LOQ 0.07 mg/L, 0.5 g made up to 50 mL, not diluted: 0.07 × 50 ÷ 0.5 = 7 mg/kg. A result below its limit '
-    'is reported as "<limit".\n\n'
-    '## Values from the dissolution file\n'
-    'If a dissolution file was added in step 1, its masses, final volumes, dilutions and moisture are already in the '
-    'table, with "dissolution file, row N" in the last column. The line above the table says what was filled in and '
-    'what was not: samples that are not in the file are left empty for you to enter. A dilution in the file that '
-    'differs from the one in the sample name is left empty too, so that you choose. A dissolution file with masses '
-    'makes Plasmatti choose Solid, unless the folder name says "(liquid)"; then you are asked.\n\n'
-    '## Values from Excel\n'
-    'Copy the columns with their header row and click "Paste from Excel". Plasmatti finds each sample by its name or '
-    'by a Sequence column. Mass can be in g or mg, volume in mL or L.\n\n'
-    'Your answers are used only when you click Next.')
+    '## What to do here\n'
+    '1. Choose if the samples are liquid or solid, and the unit of the results.\n'
+    '2. Answer the question about the dilution.\n'
+    '3. Check the table and fill in the orange cells. Then click Next.\n'
+    'The instrument file usually does not contain this information, and Plasmatti never guesses it.\n'
+    '## Liquid samples\n'
+    'The results are given for one liter of the original sample, for example in mg/L. You need only the dilution factor. If you filled up '
+    '1 mL to 10 mL, the factor is 10. If you did not dilute the sample, it is 1.\n'
+    '## Solid samples\n'
+    'The results are given for one kilogram of the original sample, for example in mg/kg. You need the mass of each sample and the '
+    'final volume of its solution. If you diluted this solution again before the measurement, you also need the dilution factor.\n'
+    'mg/kg = mg/L × final volume (mL) / mass (g) × dilution factor\n'
+    'For example, 0.5 g is dissolved and filled up to 50 mL. The instrument measures 2 mg/L. The result is 2 × 50 / 0.5 = 200 mg/kg.\n'
+    'Dry basis means that the water in the sample is not counted in the mass. For this, you also need the moisture of each sample.\n'
+    'If the instrument was calibrated with solid standards, the file already gives the results in the solid. Then no mass and volume '
+    'are needed.\n'
+    '## Dilution in the name\n'
+    'If a sample name contains the dilution, for example "River water 1:10", Plasmatti fills in this factor. Check it in the table. '
+    'You can change it.\n'
+    '## How to fill in the table\n'
+    '| Import a file | Reads your dissolution file, or another table with the sample names and the values. The names must be the '
+    'same as in the session.\n'
+    '| Same volume for all | Writes one volume for all samples.\n'
+    '| Set value for selected rows | Writes one value for the rows that you selected.\n'
+    'You can also type in the cells. The last column shows where each value comes from.')
 
 # Selected rows use a light blue with dark text everywhere (the system highlight is too dark to read).
 SELECTION_STYLE = (
@@ -250,14 +189,6 @@ SELECTION_STYLE = (
     'QPushButton:checked { background: #DCEBFA; color: #0F172A; }')
 
 MEASUREMENT_TYPES = ('.csv', '.txt', '.pdf', '.xls', '.xlsx', '.xlsm', '.xml', '.esws')
-
-ABOUT = (f'{core.APP_NAME} {core.APP_VERSION}\nAutomatic processing of ICP-OES data.\n\n'
-         'Plasmatti identifies samples, blanks and standards, chooses the wavelength, applies the blank and '
-         'standard corrections and the replicate rule, converts units and writes the results workbook with a full '
-         'explanation of every calculation. It does not control the instrument.\n\n'
-         + core.APP_DEVELOPER_TEXT + '\n\nHow to cite: ' + core.APP_CITATION_TEXT
-         + '\n\nLicence: GNU General Public License v3.0 (GPL-3.0).')
-
 
 def logo_bytes():
     """The Plasmatti logo (PNG), or b'' if the package has none."""
@@ -360,15 +291,46 @@ class Page(QWizardPage):
 # 0. Welcome
 # --------------------------------------------------------------------------
 
-APP_TAGLINE = 'Automatic processing of ICP-OES data'
-WELCOME_TEXT = ('Plasmatti processes the results of PerkinElmer Optima ICP-OES measurements after they '
-                'are measured. It identifies samples, blanks and standards, applies the blank '
-                'and standard corrections, and writes the results to Excel with a full record of every calculation. '
-                'It asks you whenever something cannot be identified safely; it never guesses.')
+APP_TAGLINE = core.APP_PAPER_TITLE.split(': ', 1)[1]          # the words of the article's title
+class AboutDialog(QDialog):
+    """About Plasmatti: the version, the developer, the citation, the license and the source code."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('About Plasmatti')
+        self.resize(620, 340)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(22, 18, 22, 14)
+        web = core.APP_WEB.split('//', 1)[1]
+        text = QLabel(f'<p style="font-size:20px; font-weight:700; color:#20334B; margin:0;">{core.APP_NAME} {core.APP_VERSION}</p>'
+                      f'<p style="margin:4px 0 14px 0;">{APP_TAGLINE}</p>'
+                      f'<p style="margin:0 0 14px 0;">{core.APP_DEVELOPER_TEXT}</p>'
+                      f'<p style="margin:0 0 14px 0;"><b>If you use Plasmatti in your work, please cite</b><br>{core.APP_CITATION_TEXT}</p>'
+                      '<p style="margin:0 0 14px 0;"><b>License</b><br>GNU General Public License v3.0 (GPL-3.0)</p>'
+                      f'<p style="margin:0;"><b>Source code</b><br><a href="{core.APP_WEB}">{web}</a></p>')
+        text.setTextFormat(Qt.RichText)
+        text.setWordWrap(True)
+        text.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        text.setOpenExternalLinks(True)
+        v.addWidget(text)
+        v.addStretch(1)
+        row = QHBoxLayout()
+        self.copy_btn = QPushButton('Copy citation')
+        close = QPushButton('Close')
+        row.addWidget(self.copy_btn)
+        row.addStretch(1)
+        row.addWidget(close)
+        v.addLayout(row)
+        self.copy_btn.clicked.connect(self.copy)
+        close.clicked.connect(self.accept)
+
+    def copy(self):
+        QGuiApplication.clipboard().setText(core.APP_CITATION_TEXT)
+        self.copy_btn.setText('Copied')
 
 
 class WelcomePage(Page):
-    """The welcome page: what Plasmatti does, the demos, and the button that builds Plasmatti.exe."""
+    """The first page: the logo, the name and the developer ("About Plasmatti" stands at the bottom left)."""
     def __init__(self):
         super().__init__()
         self.setTitle(f'Welcome to {core.APP_NAME}')
@@ -416,7 +378,7 @@ class WelcomePage(Page):
         self.name = label(core.APP_NAME, style='font-size:44px; font-weight:700; color:#20334B; letter-spacing:1px;')
         self.tagline = label(APP_TAGLINE, style='font-size:20px; color:#64748B; font-style:italic;')
         v.addSpacing(18)
-        self.credits = label(core.APP_DEVELOPER_TEXT, style='color:#334155; font-size:16px;')
+        self.credits = label(core.APP_DEVELOPER_TEXT.replace(' at \u00c5bo', '\nat \u00c5bo'), style='color:#334155; font-size:16px;')
 
     def nextId(self):
         return IMPORT
@@ -431,39 +393,28 @@ class ImportPage(Page):
     def __init__(self):
         super().__init__()
         self.setTitle(step_title(IMPORT))
-        self.setSubTitle('Choose the files from one instrument session.')
+        self.setSubTitle('Choose the files of one measurement session.')
         v = QVBoxLayout(self)
-        head = QHBoxLayout()
-        title = QLabel(f'PLASMATTI  {core.APP_VERSION}')
-        f = QFont()
-        f.setPointSize(13)
-        f.setBold(True)
-        title.setFont(f)
-        head.addWidget(title)
-        head.addWidget(QLabel('ICP-OES data processing'))
-        head.addStretch(1)
-        v.addLayout(head)
-        self.help_btn = widgets.help_row(v, self, 'Open the instrument database and choose the day, or add an exported file '
-                                   '(CSV, TXT, PDF, XLS or XLSX) or an Agilent worksheet (ESWS).', 'Import help', IMPORT_HELP)
-        rep, r = widgets.card('1   Measurements')
+        self.help_btn = widgets.help_row(v, self, 'Add the results file from your ICP-OES instrument.', 'Instructions for Step 1',
+                                         IMPORT_HELP, extras=True)
+        rep, r = widgets.card('1   Measurement file')
         row = QHBoxLayout()
-        self.db_btn = QPushButton('Open instrument database (.mdb)')
-        self.db_btn.setToolTip('The instrument\'s own results file (results.mdb). You choose the day; nothing in the file is changed.')
-        self.rep_btn = QPushButton('Other formats')
-        self.rep_btn.setToolTip('An exported file of one session: the PerkinElmer replicate CSV or PDF report, or the CSV, TXT, Excel or '
-                                'Excel XML export of another instrument\'s software')
+        self.db_btn = QPushButton('Open instrument file')
+        self.db_btn.setToolTip('The file of the instrument software itself, for example .mdb or .esws')
+        self.rep_btn = QPushButton('Open other formats (CSV, PDF, Excel)')
+        self.rep_btn.setToolTip('A file that you exported from the instrument software')
         self.rem_btn = QPushButton('Remove selected')
         row.addWidget(self.db_btn)
         row.addWidget(self.rep_btn)
         row.addWidget(self.rem_btn)
         row.addStretch(1)
         r.addLayout(row)
-        self.replicates = QListWidget()
+        self.replicates = widgets.HintList('No measurement file yet')
         self.replicates.setMaximumHeight(80)
         r.addWidget(self.replicates)
         v.addWidget(rep)
-        amap, m = widgets.card('2   Autosampler file (optional, needed only if the measurement files have no real sample names)')
-        self.map_title = amap.findChildren(QLabel)[0]
+        amap, m = widgets.card('2   Autosampler file (optional)', 'Needed only if the measurement file has no sample names.')
+        self.map_title, self.map_hint = amap.findChildren(QLabel)[:2]
         row = QHBoxLayout()
         self.map_line = QLineEdit()
         self.map_line.setReadOnly(True)
@@ -482,8 +433,7 @@ class ImportPage(Page):
         self.names_label.setVisible(False)
         self.names_btn.setVisible(False)
         v.addWidget(amap)
-        diss, d = widgets.card('3   Dissolution file (optional; only for solid samples, leave empty for liquid samples)',
-                         'The sheet with the weighed mass of each sample.')
+        diss, d = widgets.card('3   Dissolution file (only for solid samples)', 'The sheet with the weighed mass of each sample.')
         row = QHBoxLayout()
         self.diss_line = QLineEdit()
         self.diss_line.setReadOnly(True)
@@ -501,41 +451,22 @@ class ImportPage(Page):
         self.found_notes = []
         row = QHBoxLayout()
         self.demo_btn = QPushButton('Liquid demo')
-        self.demo_btn.setToolTip('An invented session of water samples, to try Plasmatti')
+        self.demo_btn.setToolTip('Invented water samples, to try Plasmatti')
         self.solid_demo_btn = QPushButton('Solid demo')
-        self.solid_demo_btn.setToolTip('An invented session of solid samples with a dissolution file (mg/kg)')
-        self.vendor_demo_btn = QToolButton()
-        self.vendor_demo_btn.setText('Demos of other instruments')
-        self.vendor_demo_btn.setToolTip('The same invented run in the file layouts of other instruments\' software')
-        self.vendor_demo_btn.setPopupMode(QToolButton.InstantPopup)
-        vendor_menu = QMenu(self.vendor_demo_btn)
-        for name in identification.VENDOR_DEMOS:
-            vendor_menu.addAction(name).triggered.connect(lambda checked=False, n=name: self.vendor_demo(n))
-        self.vendor_demo_btn.setMenu(vendor_menu)
-        self.more_btn = QToolButton()
-        self.more_btn.setText('More options')
-        self.more_btn.setPopupMode(QToolButton.InstantPopup)
-        menu = QMenu(self.more_btn)
-        self.act_open = menu.addAction('Open saved project')
-        self.act_folder = menu.addAction('Choose a session folder')
-        self.act_zip = menu.addAction('Choose a session from a ZIP file')
-        menu.addSeparator()
-        self.act_clear = menu.addAction('Clear inputs')
-        menu.addSeparator()
-        self.act_about = menu.addAction('About Plasmatti')
-        self.more_btn.setMenu(menu)
+        self.solid_demo_btn.setToolTip('Invented solid samples with a dissolution file, to try Plasmatti')
+        self.open_btn = QPushButton('Open saved project')
+        self.clear_btn = QPushButton('Remove all files')
         row.addWidget(self.demo_btn)
         row.addWidget(self.solid_demo_btn)
-        row.addWidget(self.vendor_demo_btn)
-        row.addWidget(self.more_btn)
         row.addStretch(1)
+        row.addWidget(self.open_btn)
+        row.addWidget(self.clear_btn)
         v.addLayout(row)
         self.status = widgets.banner('', 'info')
         v.addWidget(self.status)
         v.addStretch(1)
-        self.act_about.triggered.connect(lambda: widgets.ui.info(self, 'About Plasmatti', ABOUT))
-        self.db_btn.clicked.connect(self.pick_database)
-        self.rep_btn.clicked.connect(self.pick_replicates)
+        self.db_btn.clicked.connect(lambda *_: self.pick_files(INSTRUMENT_FILTER))
+        self.rep_btn.clicked.connect(lambda *_: self.pick_files(EXPORT_FILTER))
         self.rem_btn.clicked.connect(self.remove_replicate)
         self.map_btn.clicked.connect(self.pick_autosampler)
         self.names_btn.clicked.connect(self.edit_names)
@@ -545,10 +476,8 @@ class ImportPage(Page):
                                                                      notes=self.found_notes, dissolution=''))
         self.demo_btn.clicked.connect(self.demo)
         self.solid_demo_btn.clicked.connect(self.solid_demo)
-        self.act_open.triggered.connect(self.open_saved)
-        self.act_folder.triggered.connect(self.pick_folder)
-        self.act_zip.triggered.connect(self.pick_archive)
-        self.act_clear.triggered.connect(lambda: self.set_sources([], '', dissolution=''))
+        self.open_btn.clicked.connect(self.open_saved)
+        self.clear_btn.clicked.connect(lambda *_: self.set_sources([], '', dissolution=''))
 
     def initializePage(self):
         self.refresh()
@@ -576,14 +505,7 @@ class ImportPage(Page):
                     dissolution = dissolution_files.find_dissolution_file([str(x) for x in folder.iterdir() if x.is_file()]) or ''
                 except OSError:
                     dissolution = ''
-        archive = h.archive_dir
-        sources = [str(p) for p in replicates] + ([str(autosampler)] if autosampler else []) + ([str(summary)] if summary else [])
-        keep = archive if archive and any(Path(p).resolve().is_relative_to(Path(archive).resolve()) for p in sources) else None
-        if keep:
-            h.archive_dir = None
         h.reset_project()
-        if keep:
-            h.archive_dir = keep
         h.replicate_paths = list(replicates)
         h.autosampler_path = str(autosampler or '')
         h.summary_path = str(summary or '')
@@ -604,11 +526,7 @@ class ImportPage(Page):
 
     @staticmethod
     def _needs_action(note):
-        return 'More than one' in note
-
-    @staticmethod
-    def _hint(note):
-        return note
+        return 'More than one autosampler file' in note
 
     def refresh(self):
         h = self.host
@@ -616,14 +534,14 @@ class ImportPage(Page):
         for p in h.replicate_paths:
             if winlab_db.is_instrument_database(p):
                 day = h.instrument_day or {}
-                item = QListWidgetItem(f'{Path(p).name}   (instrument database, day {day.get("label", "not chosen")})')
+                item = QListWidgetItem(f'{Path(p).name}   (session {day.get("label", "not chosen")})')
             else:
-                item = QListWidgetItem(f'{Path(p).name}   ({Path(p).suffix.upper()[1:]})')
+                item = QListWidgetItem(Path(p).name)
             item.setToolTip(p)
             item.setData(Qt.UserRole, 'measurement')
             self.replicates.addItem(item)
         if h.summary_path and not h.is_demo:
-            item = QListWidgetItem(f'{Path(h.summary_path).name}   (check only)')
+            item = QListWidgetItem(f'{Path(h.summary_path).name}   (averages, used only for a check)')
             item.setToolTip(h.summary_path)
             item.setData(Qt.UserRole, 'summary')
             self.replicates.addItem(item)
@@ -634,80 +552,71 @@ class ImportPage(Page):
         for widget in (self.names_label, self.names_btn):
             widget.setVisible(database)
         if database:
-            self.map_title.setText('2   Sample names (read from the instrument database)')
+            self.map_title.setText('2   Sample names')
             n = (h.instrument_day or {}).get('samples')
             edited = len(h.name_edits)
-            self.names_label.setText((f'{n} measurements. ' if n else '') +
-                                     (f'{edited} name(s) edited in Plasmatti (the database is unchanged).' if edited
-                                      else 'The names are as in the instrument database.'))
+            self.map_hint.setText('The sample names come from the instrument file.')
+            self.names_label.setText((f'{n} measurements. ' if n else '') + (f'{edited} name{" was" if edited == 1 else "s were"} changed.' if edited
+                                                                             else 'No names changed.'))
         else:
-            self.map_title.setText('2   Autosampler file (optional, needed only if the measurement files have no real sample names)')
+            self.map_title.setText('2   Autosampler file (optional)')
+            self.map_hint.setText('Needed only if the measurement file has no sample names.')
         self.diss_line.setText(h.dissolution_path)
         self.diss_clear_btn.setEnabled(bool(h.dissolution_path))
-        hints = ([getattr(self, 'session_line', '')] if getattr(self, 'session_line', '') else []) + \
-            [self._hint(n) for n in self.found_notes if self._needs_action(n)]
+        self.clear_btn.setEnabled(bool(h.paths))
+        hints = [getattr(self, 'session_line', '')] if getattr(self, 'session_line', '') else []
+        if any(self._needs_action(n) for n in self.found_notes) and not h.autosampler_path:
+            hints.append('There is more than one autosampler file in this folder. Choose the right one in box 2.')
         self.found_label.setText('\n'.join(hints))
         self.found_label.setVisible(bool(hints))
-        if identification.is_vendor_demo(h.replicate_paths):
-            self.status.setText('Demo loaded: an invented run in the file layout of another instrument\'s software, '
-                                'no real measurements. Click Next.')
-            widgets.set_tone(self.status, 'ok')
-        elif h.is_demo:
-            self.status.setText(('Solid demo loaded: invented solid samples with a dissolution file' if h.dissolution_path
-                                 else 'Liquid demo loaded: invented water samples') + ', no real measurements. Click Next.')
-            widgets.set_tone(self.status, 'ok')
+        if h.is_demo:
+            text = f'{"Solid" if h.dissolution_path else "Liquid"} demo loaded. The data are invented. Click Next.'
         elif h.project is not None and h.loaded_paths == h.paths:
-            self.status.setText('Saved Plasmatti project loaded with its cached measurements and decisions. Click Next.')
-            widgets.set_tone(self.status, 'ok')
-        elif h.instrument_day and any(winlab_db.is_instrument_database(p) for p in h.replicate_paths):
-            self.status.setText('Instrument database and day selected. Click Next to import and check the run.')
-            widgets.set_tone(self.status, 'info')
-        elif h.replicate_paths and h.autosampler_path:
-            self.status.setText('Measurements and autosampler file selected. Click Next to import and check the run.')
-            widgets.set_tone(self.status, 'info')
+            text = 'Saved project opened. Click Next.'
         elif h.replicate_paths:
-            self.status.setText('Measurements selected. No autosampler file: the instrument\'s own sample labels will be used '
-                                '(Plasmatti asks for the file if the measurements carry no names). Click Next.')
-            widgets.set_tone(self.status, 'info')
+            text = 'Measurement file added. Click Next to check it.'
         else:
-            self.status.setText('Choose a measurement file.')
-            widgets.set_tone(self.status, 'info')
+            text = 'Add a measurement file to continue.'
+        self.status.setText(text)
+        widgets.set_tone(self.status, 'ok' if h.is_demo or text.startswith('Saved') else 'info')
         self.completeChanged.emit()
 
     def isComplete(self):
         h = self.host
         return bool(h.project is not None and h.loaded_paths == h.paths) or bool(h.replicate_paths)
 
-    def pick_replicates(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, 'Choose an exported measurement file', '',
-                                                'Measurement files (*.csv *.txt *.pdf *.xls *.xlsx *.xlsm *.xml *.esws)')
-        if not paths:
-            return
-        if len(paths) == 1 and winlab_db.is_instrument_database(paths[0]):
+    def pick_files(self, first_filter):
+        """Both buttons open every kind of file; they differ only in the files that the window shows first."""
+        paths, _ = QFileDialog.getOpenFileNames(self, 'Add a measurement file', '', ';;'.join(
+            [first_filter] + [f for f in (INSTRUMENT_FILTER, EXPORT_FILTER) if f != first_filter] + ['All files (*)']))
+        if paths:
+            self.add_files(paths)
+
+    def add_files(self, paths):
+        """Add the chosen measurement file(s): an instrument file with several sessions, or the files of one session."""
+        databases = [p for p in paths if winlab_db.is_instrument_database(p)]
+        if databases:
+            if len(paths) > 1:
+                widgets.ui.warn(self, 'Add a measurement file', 'Choose one instrument file.')
+                return
             self.open_database(paths[0])
             return
-        if any(Path(p).suffix.lower() not in MEASUREMENT_TYPES for p in paths):
-            widgets.ui.warn(self, 'Measurement file', 'This file type is not supported. Use a CSV, TXT, Excel or Excel XML export, an Agilent ICP Expert worksheet (.esws), or a PerkinElmer PDF report.')
+        unknown = [p for p in paths if Path(p).suffix.lower() not in MEASUREMENT_TYPES]
+        if unknown:
+            name, suffix = Path(unknown[0]).name, Path(unknown[0]).suffix
+            widgets.ui.warn(self, f'Plasmatti cannot open {name}',
+                            (f'It cannot read files of the type {suffix}. ' if suffix else 'The file has no type. ')
+                            + 'Export a CSV or Excel file from the instrument software, and add this file.')
             return
         if len({Path(p).suffix.lower() for p in paths}) != len(paths):
-            widgets.ui.warn(self, 'Measurement file', 'Choose at most one file of each type.')
+            widgets.ui.warn(self, 'Add a measurement file', 'Choose the file of one session. Plasmatti processes one session at a time.')
             return
         h = self.host
         folder = Path(paths[0]).resolve().parent
-        current = {Path(p).resolve().parent for p in h.replicate_paths}
-        same_session = bool(h.replicate_paths) and current == {folder} and not h.is_demo and not h.instrument_day
-        if same_session:
-            # Another file of the same session (e.g. the PDF next to the CSV): keep what is already chosen.
-            selected = {Path(p).suffix.lower(): p for p in h.replicate_paths}
-            for p in paths:
-                selected[Path(p).suffix.lower()] = p
-            chosen = [selected[k] for k in MEASUREMENT_TYPES if k in selected]
-            found = importers.discover_run_files(chosen)
-            self.set_sources(found['replicates'] or chosen, h.autosampler_path or found['autosampler'],
-                             summary=found['summary'], notes=found['notes'])
-            return
-        # A new session: nothing of the previous session is kept; the files next to the new one are used.
-        had_previous = bool(h.replicate_paths or h.autosampler_path or h.dissolution_path or h.summary_path)
+        # The new file replaces the previous one. Files that were chosen before any measurement file are kept.
+        had_previous = bool(h.replicate_paths) and not h.is_demo
+        first = not h.replicate_paths
+        kept_autosampler, kept_dissolution = (h.autosampler_path, h.dissolution_path) if first else ('', '')
         chosen = [p for k in MEASUREMENT_TYPES for p in paths if Path(p).suffix.lower() == k]
         found = importers.discover_run_files(chosen)
         try:
@@ -715,47 +624,40 @@ class ImportPage(Page):
         except OSError:
             others = []
         dissolution = dissolution_files.find_dissolution_file([p for p in others if p != found['autosampler'] and p != found['summary']]) or ''
-        self.set_sources(found['replicates'] or chosen, found['autosampler'], summary=found['summary'],
-                         notes=found['notes'], dissolution=dissolution)
-        taken = [x for x, v in (('the autosampler file', found['autosampler']), ('the dissolution file', dissolution)) if v]
-        missing = [x for x, v in (('autosampler file', found['autosampler']), ('dissolution file', dissolution)) if not v]
-        line = (f'New session: {" and ".join(taken)} {"were" if len(taken) > 1 else "was"} taken from the folder of '
-                f'{Path(chosen[0]).name}.' if taken else f'New session from {Path(chosen[0]).name}.')
-        if missing:
-            line += ' No ' + ' or '.join(missing) + ' was found next to it.'
+        self.set_sources(found['replicates'] or chosen, kept_autosampler or found['autosampler'], summary=found['summary'],
+                         notes=found['notes'], dissolution=kept_dissolution or dissolution)
+        taken = [x for x, value in (('autosampler file', found['autosampler'] and not kept_autosampler),
+                                       ('dissolution file', dissolution and not kept_dissolution)) if value]
+        lines = []
+        if taken:
+            lines.append(f'The {taken[0]} was found in the same folder and added.' if len(taken) == 1 else
+                         'The autosampler file and the dissolution file were found in the same folder and added.')
         if had_previous:
-            line += ' The files of the previous session were removed.'
-        self.session_line = line
+            lines.append('The previous file was removed from the list.')
+        self.session_line = ' '.join(lines)
         self.refresh()
 
-    def pick_database(self):
-        path, _ = QFileDialog.getOpenFileName(self, 'Open the instrument database', '',
-                                              'Instrument database (*.mdb);;All files (*)')
-        if path:
-            self.open_database(path)
-
     def open_database(self, path):
-        """The instrument database: the analyst chooses the day; the autosampler and dissolution files of the
-            session are chosen as for an export (they are not kept beside the database)."""
+        """The database of an instrument: the user chooses the session. The dissolution file is chosen by the user, because it
+        is not kept beside the database."""
         try:
-            days = widgets.run_task(self, 'Reading the days in the instrument database', lambda: winlab_db.instrument_sessions(path))
+            days = widgets.run_task(self, 'Reading the sessions in the file', lambda: winlab_db.instrument_sessions(path))
         except Exception as exc:
-            widgets.ui.warn(self, 'Instrument database not readable', exc)
+            widgets.ui.warn(self, f'Plasmatti cannot open {Path(path).name}', f'The file cannot be read as an instrument file. {exc}')
             return
         days = [d for d in days if d['samples']]
         if not days:
-            widgets.ui.warn(self, 'Instrument database', 'This database holds no day with measured samples.')
+            widgets.ui.warn(self, f'Plasmatti cannot use {Path(path).name}', 'The file contains no measured samples.')
             return
         d = widgets.pick_instrument_day(self, days)
         if d is None:
             return
         h = self.host
-        had_previous = bool(h.replicate_paths or h.autosampler_path or h.dissolution_path or h.summary_path)
+        had_previous = bool(h.paths) and not h.is_demo
         day = {'key': d['key'], 'name': d['name'], 'label': winlab_db.session_label(d), 'samples': d['samples']}
         self.set_sources([path], '', dissolution='', day=day)
-        self.session_line = (f'Day {day["label"]} of the instrument database. The sample names are read from it '
-                             '(section 2). For solid samples, add the dissolution file.' +
-                             (' The files of the previous session were removed.' if had_previous else ''))
+        self.session_line = ('The sample names come from the database. For solid samples, add the dissolution file.'
+                             + (' The previous file was removed from the list.' if had_previous else ''))
         self.refresh()
 
     def edit_names(self):
@@ -763,7 +665,7 @@ class ImportPage(Page):
         day = h.instrument_day or {}
         db = next((p for p in h.replicate_paths if winlab_db.is_instrument_database(p)), '')
         if not db or not Path(db).is_file():
-            widgets.ui.warn(self, 'Sample names', 'The instrument database is not available at ' + (db or 'its place') + '.')
+            widgets.ui.warn(self, 'Sample names', 'Plasmatti cannot find the instrument file any more. Add it again.')
             return
         try:
             rows = widgets.run_task(self, 'Reading the sample names', lambda: winlab_db.instrument_samples(db, day['key']))
@@ -771,7 +673,7 @@ class ImportPage(Page):
             widgets.ui.warn(self, 'Sample names', exc)
             return
         got = widgets.edit_sample_names(self, rows, dict(h.name_edits),
-                                  note=f'Made with Plasmatti {core.APP_VERSION} from {Path(db).name}, day {day.get("label", "")}.')
+                                  note=f'Made with Plasmatti {core.APP_VERSION} from {Path(db).name}, session {day.get("label", "")}.')
         if got is None:
             return
         edits, names_file = got
@@ -801,123 +703,48 @@ class ImportPage(Page):
         try:
             mapping, _ = widgets.run_task(self, 'Checking autosampler file', lambda: importers.parse_autosampler(path))
             if not mapping:
-                raise ValueError('The autosampler file is empty.')
+                raise ValueError('The file is empty.')
             self.set_sources(self.host.replicate_paths, path, summary=self.host.summary_path, notes=self.found_notes)
         except Exception as exc:
-            widgets.ui.warn(self, 'Autosampler file not usable', exc)
+            widgets.ui.warn(self, f'Plasmatti cannot use {Path(path).name}',
+                            f'An autosampler file needs one column with the tray positions and one with the sample names. {exc}')
 
     def pick_dissolution(self):
         path, _ = QFileDialog.getOpenFileName(self, 'Choose the dissolution file', '', 'Dissolution file (*.xls *.xlsx *.csv)')
         if not path:
             return
-        info = widgets.run_task(self, 'Reading the dissolution file', lambda: dissolution_files.read_dissolution_file(path))
+        try:
+            decimal = widgets.ask_decimal_mark(self, path)
+        except (OSError, ValueError) as exc:
+            widgets.ui.warn(self, f'Plasmatti cannot open {Path(path).name}', exc)
+            return
+        if decimal is None:
+            return
+        info = widgets.run_task(self, 'Reading the file', lambda: dissolution_files.read_dissolution_file(path, decimal=decimal))
         if not info['entries']:
-            widgets.ui.warn(self, 'Dissolution file', 'No sample with a mass could be read from this file. ' + ' '.join(info['problems']) +
-                    '\n\nThe file is kept; in step 3 you can enter the values yourself.')
+            widgets.ui.warn(self, f'No masses were found in {Path(path).name}', 'A dissolution file needs one column with the sample names and one '
+                            'with the masses, for example "Mass (g)". ' + ' '.join(info['problems']) + ' You can also enter the masses in Step 3.')
         self.set_sources(self.host.replicate_paths, self.host.autosampler_path, summary=self.host.summary_path,
                          notes=self.found_notes, dissolution=path)
+        self.host.dissolution_decimal = (path, decimal)
 
     def demo(self):
-        try:
-            csv_path, map_path = identification.demo_paths()
-        except FileNotFoundError as exc:
-            widgets.ui.warn(self, 'Demo missing', exc)
-            return
-        self.set_sources([csv_path], map_path, demo=True, dissolution='')
+        self.set_sources([identification.demo_path()], '', demo=True, dissolution='')
 
     def solid_demo(self):
-        try:
-            csv_path, map_path, diss_path = identification.solid_demo_paths()
-        except FileNotFoundError as exc:
-            widgets.ui.warn(self, 'Demo missing', exc)
-            return
-        self.set_sources([csv_path], map_path, demo=True, dissolution=diss_path)
-
-    def vendor_demo(self, name):
-        try:
-            path = identification.vendor_demo_path(name)
-        except FileNotFoundError as exc:
-            widgets.ui.warn(self, 'Demo missing', exc)
-            return
-        self.set_sources([path], '', demo=True, dissolution='')
-
-    def _select_from_run(self, paths):
-        """Pick the replicate export(s) and the autosampler file from a run folder.
-
-        Only files whose names say what they are are suggested; an arbitrary
-        spreadsheet next to a CSV is not assumed to be the autosampler file.
-        """
-        reps = [p for p in paths if (Path(p).suffix.lower() == '.pdf' and importers.classify_pdf(p) == 'replicate') or
-                (Path(p).suffix.lower() == '.csv' and importers.classify_csv(p) == 'replicate')]
-        found = {}
-        for p in reps:
-            ext = Path(p).suffix.lower()
-            if ext in found:
-                raise ValueError(f'More than one replicate {ext} file in this folder. Choose the matching files manually.')
-            found[ext] = p
-        maps = [p for p in paths if 'autosampler' in Path(p).stem.casefold() and Path(p).suffix.lower() in ('.xls', '.xlsx', '.csv')]
-        if not found:
-            raise ValueError('No PerkinElmer replicate CSV/PDF export was found in this folder.')
-        if len(maps) > 1:
-            raise ValueError('More than one autosampler file found. Choose one manually.')
-        chosen = [found['.csv'] if '.csv' in found else found['.pdf']]   # the CSV is the source; a PDF only without it
-        disc = importers.discover_run_files(chosen)
-        others = [p for p in paths if p not in chosen and p not in maps and p != disc['summary']]
-        self.set_sources(chosen, maps[0] if maps else disc['autosampler'], summary=disc['summary'],
-                         notes=[n for n in disc['notes'] if 'Autosampler file' not in n],
-                         dissolution=dissolution_files.find_dissolution_file(others) or '')
-        if not maps and not disc['autosampler']:
-            widgets.ui.info(self, 'Autosampler file', 'No file named as an autosampler file was found. Choose it with '
-                    '"Choose file" next to the autosampler file.')
-
-    def pick_folder(self):
-        folder = QFileDialog.getExistingDirectory(self, 'Select one analytical run folder')
-        if not folder:
-            return
-        try:
-            runs = widgets.run_task(self, 'Indexing run folders', lambda: history.index_history(folder))
-            if len(runs) > 1:
-                run = self._choose_run(runs)
-                if run is None:
-                    return
-                paths = [str(Path(folder) / x) for x in run.files]
-            elif len(runs) == 1:
-                paths = [str(Path(folder) / x) for x in runs[0].files]
-            else:
-                paths = [str(p) for p in Path(folder).iterdir() if p.is_file()]
-            self._select_from_run(paths)
-        except Exception as exc:
-            widgets.ui.warn(self, 'Run folder import failed', exc)
-
-    def _choose_run(self, runs):
-        return widgets.pick_history_run(self, runs)
-
-    def pick_archive(self):
-        path, _ = QFileDialog.getOpenFileName(self, 'Open a ZIP file of sessions', '', 'ZIP archives (*.zip)')
-        if not path:
-            return
-        try:
-            runs = widgets.run_task(self, 'Indexing history ZIP', lambda: history.index_history(path))
-            run = self._choose_run(runs) if runs else None
-            if run is None:
-                return
-            self.host.reset_project()
-            self.host.archive_dir = tempfile.mkdtemp(prefix='plasmati_history_')
-            paths = widgets.run_task(self, 'Extracting the selected run', lambda d=self.host.archive_dir: history.materialize_run(path, run, d))
-            self._select_from_run(paths)
-        except Exception as exc:
-            widgets.ui.warn(self, 'History archive import failed', exc)
+        measured, dissolution = identification.solid_demo_paths()
+        self.set_sources([measured], '', demo=True, dissolution=dissolution)
 
     def open_saved(self):
-        path, _ = QFileDialog.getOpenFileName(self, 'Open Plasmatti project', '', 'Plasmatti projects (*.plasmati.json);;JSON (*.json)')
+        path, _ = QFileDialog.getOpenFileName(self, 'Open saved project', '', PROJECT_FILTER + ';;All files (*)')
         if path:
             self.load_saved(path)
 
     def load_saved(self, path):
         try:
-            project = widgets.run_task(self, 'Loading Plasmatti project', lambda: history.load_project(path))
+            project = widgets.run_task(self, 'Opening the project', lambda: history.load_project(path))
         except Exception as exc:
-            widgets.ui.warn(self, 'Project not loaded', exc)
+            widgets.ui.warn(self, f'Plasmatti cannot open {Path(path).name}', exc)
             return False
         h = self.host
         h.reset_project()
@@ -943,24 +770,28 @@ class ImportPage(Page):
         h.fresh_project = False
         self.refresh()
         if project.migration_notes:
-            widgets.ui.info(self, 'Older project updated', '\n\n'.join(project.migration_notes))
+            widgets.ui.info(self, 'Project of an older version', '\n\n'.join(project.migration_notes))
         return True
 
     def validatePage(self):
         h = self.host
         if not self.isComplete():
-            widgets.ui.warn(self, 'Import', 'Choose a measurement file.')
+            widgets.ui.warn(self, 'Import', 'Add a measurement file to continue.')
             return False
         try:
             if h.project is None or h.loaded_paths != h.paths:
-                # the demos of other instruments go through the import, like a real file of these instruments
-                own_demo = h.is_demo and not identification.is_vendor_demo(h.replicate_paths)
-                if own_demo and h.dissolution_path:
-                    project = widgets.run_task(self, 'Loading the solid demo session', identification.load_solid_demo)
-                elif own_demo:
-                    project = widgets.run_task(self, 'Loading the demo session', identification.load_demo)
+                if h.is_demo and h.dissolution_path:
+                    project = widgets.run_task(self, 'Opening the demo', identification.load_solid_demo)
+                elif h.is_demo:
+                    project = widgets.run_task(self, 'Opening the demo', identification.load_demo)
                 else:
-                    def work(paths=list(h.paths), amap=h.autosampler_path, diss=h.dissolution_path,
+                    if h.dissolution_path and h.dissolution_decimal[0] != h.dissolution_path:
+                        decimal = widgets.ask_decimal_mark(self, h.dissolution_path)     # a file found beside the measurement file
+                        if decimal is None:
+                            return False
+                        h.dissolution_decimal = (h.dissolution_path, decimal)
+
+                    def work(paths=list(h.paths), amap=h.autosampler_path, diss=h.dissolution_path, diss_decimal=h.dissolution_decimal[1],
                              session=(h.instrument_day or {}).get('key'), names=dict(h.name_edits),
                              windows=dict(h.spectral_windows)):
                         details = {}
@@ -969,18 +800,16 @@ class ImportPage(Page):
                                                           session=session, names=names, profile=h.export_profile,
                                                           unit=h.export_unit)
                         importers.check_sample_names(readings, bool(amap))
-                        project = core.make_project(readings, measured, demo=identification.is_vendor_demo(measured), warnings=notes,
+                        project = core.make_project(readings, measured, warnings=notes,
                                                     source_comparison=details)
-                        if project.demo:
-                            project.settings.project = 'Demo session'
                         if diss:
-                            project.extra_fields[dissolution_files.DISSOLUTION_KEY] = dissolution_files.read_dissolution_file(diss)
+                            project.extra_fields[dissolution_files.DISSOLUTION_KEY] = dissolution_files.read_dissolution_file(diss, decimal=diss_decimal)
                         db = next((x for x in measured if winlab_db.is_instrument_database(x)), None)
                         if windows and db and session is not None:
                             spectra.reapply_spectral_windows(project, db, session, windows)
                         return project
-                    project = widgets.run_task(self, 'Importing measurements and identifying the run', work)
-                if own_demo and h.spectral_windows:
+                    project = widgets.run_task(self, 'Reading the file', work)
+                if h.is_demo and h.spectral_windows:
                     grids = spectra.demo_instrument_data(project)[1]
                     for channel, window in h.spectral_windows.items():
                         if channel in grids:
@@ -1003,7 +832,8 @@ class ImportPage(Page):
             h.export_unit = unit
             return self.validatePage()
         except Exception as exc:
-            widgets.ui.warn(self, 'Could not import the run', exc)
+            name = Path(h.replicate_paths[0]).name if h.replicate_paths else 'this file'
+            widgets.ui.warn(self, f'Plasmatti cannot use {name}', exc)
             return False
 
     def nextId(self):
@@ -1021,7 +851,7 @@ class QuestionsPage(Page):
         self.setTitle(step_title(QUESTIONS))
         self.setSubTitle('Plasmatti needs your answer.')
         v = QVBoxLayout(self)
-        widgets.help_row(v, self, 'Answer the questions below, if there are any, then click Next.', 'Questions help', QUESTIONS_HELP)
+        widgets.help_row(v, self, 'Answer the questions, then click Next.', 'Instructions for Step 2', QUESTIONS_HELP)
         self.panel = widgets.QuestionsPanel(lambda: self.project, self._set_project)
         v.addWidget(self.panel, 1)
 
@@ -1035,7 +865,7 @@ class QuestionsPage(Page):
 
     def _subtitle(self):
         ready = bool(self.host.report and self.host.report['ready'])
-        self.setSubTitle('No questions to answer. Click Next to continue.' if ready else 'Plasmatti needs your answer.')
+        self.setSubTitle('There are no questions. Click Next.' if ready else 'Plasmatti needs your answer.')
 
     def isComplete(self):
         self._subtitle()
@@ -1056,8 +886,7 @@ class PreparationPage(Page):
         self.setTitle(step_title(PREPARATION))
         self.setSubTitle('Tell Plasmatti how the samples were prepared and in which unit to report them.')
         v = QVBoxLayout(self)
-        widgets.help_row(v, self, 'Answer the questions below (known answers are filled in), then click Next.', 'Samples help',
-                   PREPARATION_HELP)
+        widgets.help_row(v, self, 'Answer the questions, then click Next.', 'Instructions for Step 3', PREPARATION_HELP)
         self.panel = widgets.PreparationPanel()
         self.panel.changed.connect(self.completeChanged.emit)
         v.addWidget(self.panel, 1)
@@ -1090,7 +919,7 @@ class RulesPage(Page):
         self.setTitle(step_title(RULES))
         self.setSubTitle('How the results are calculated. The defaults are already selected.')
         v = QVBoxLayout(self)
-        widgets.help_row(v, self, 'Check the rules, change one if needed, then click Next.', 'Calculation rules help', widgets.RULES_HELP)
+        widgets.help_row(v, self, 'Check the rules, then click Next.', 'Instructions for Step 4', widgets.RULES_HELP)
         self.panel = widgets.RulesPanel()
         self.panel.limits_added.connect(lambda: self.host.set_project(self.panel.project))
         v.addWidget(self.panel, 1)
@@ -1104,7 +933,7 @@ class RulesPage(Page):
         try:
             draft = self.panel.commit()
         except Exception as exc:
-            widgets.ui.warn(self, 'Rules not used', exc)
+            widgets.ui.warn(self, 'The rules cannot be used', exc)
             return False
         h.set_project(draft)
         h.fresh_project = False
@@ -1127,7 +956,7 @@ def _esc(text):
 
 screen_category = core.screen_category
 SCREEN_LABELS = core.SCREEN_LABELS
-CATEGORY_COLOURS = core.CATEGORY_COLOURS
+CATEGORY_COLORS = core.CATEGORY_COLORS
 
 
 def grouped_standard_checks(checks, tolerance=None, group_from=3):
@@ -1147,80 +976,18 @@ def grouped_standard_checks(checks, tolerance=None, group_from=3):
         if len(items) < group_from:
             continue
         lo, hi = min(p for _, p in items), max(p for _, p in items)
-        if hi < 0:
-            size = f'{abs(hi):.0f}\u2013{abs(lo):.0f} % low'
-        elif lo > 0:
-            size = f'{lo:.0f}\u2013{hi:.0f} % high'
-        else:
-            size = f'between {lo:+.0f} % and {hi:+.0f} %'
-        names = ', '.join(sorted(e for e, _ in items))
+        size = (f'{abs(hi):.0f} to {abs(lo):.0f} % too low' if hi < 0 else f'{lo:.0f} to {hi:.0f} % too high' if lo > 0 else
+                f'between {lo:+.0f} and {hi:+.0f} % wrong')
         where = f' (measurement {seq})' if seq is not None else ''
-        lines.append(f'<b>The {level:g} mg/L standard {when} the samples{where} reads {size} for {len(items)} elements:</b> '
-                     f'{_html.escape(names)}. Probably one problem with that vial or measurement; the results of these '
-                     'elements may be biased, the more so the closer a sample was measured to it.')
+        lines.append(f'The {level:g} mg/L standard {when} the samples{where} was {size} for {len(items)} elements: '
+                     f'{_html.escape(wording.names(sorted(e for e, _ in items)))}. Probably there was one problem with this solution.')
         covered.update((e, level, when) for e, _ in items)
     for c in checks:
         rest = [when for when in ('before', 'after') if abs(c[when + '_pct']) > tol
                 and (c['element'], c['level'], when) not in covered]
         if rest:
-            lines.append(_html.escape(core.standard_check_text(c)))
+            lines.append(_html.escape(f'{c["channel"]}: {wording.standard_check_sentence(c)}'))
     return lines
-
-
-def above_highest(r):
-    """True when the result is above the highest standard."""
-    return any(n.startswith('Above the highest standard') for n in r.notes)
-
-
-def flag_words(r, rsd_limit=3.0):
-    """Plain words for the status flags of one result."""
-    words = []
-    if getattr(r, 'dilution_used', None) is False:
-        words.append('another dilution of this sample is recommended')
-    elif getattr(r, 'dilution_used', None):
-        words.append('recommended dilution of this sample (\u2605)'
-                     + (', not checked with another dilution' if core.NOT_CHECKED_START in r.dilution_note else ''))
-    if above_highest(r):
-        words.append('above the highest standard (\u2191, extrapolated; dilute and measure again)')
-    if 'STANDARD_OFF' in (getattr(r, 'marks', None) or []):
-        words.append(core.standard_off_words(r.correction_model) + ' (\u2020)')
-    if 'BLANK_OFF' in (getattr(r, 'marks', None) or []):
-        words.append(core.BLANK_OFF_WORDS + ' (\u2021)')
-    for f in r.flags:
-        if f.startswith('BELOW_'):
-            words.append(f'below the limit ({f[6:]} {widgets.numeric_text(r.dl)} {r.units})')
-        elif f == 'HIGH_CORRECTED_RSD':
-            words.append(('imprecise' if r.correction_model == 'instrument' else 'imprecise after blank subtraction')
-                         + f' (RSD above {core.CORRECTED_RSD_LIMIT:g} %)')
-        elif f == 'BLOCKED':
-            words.append('not calculated')
-        elif f == 'NEGATIVE':
-            words.append('zero or negative result')
-        elif f.startswith('MISSING_') and f != 'MISSING_SD':
-            words.append('no reporting limit')
-        elif f == 'SUMMARY_ONLY':
-            words.append('only the average was exported (no replicates)')
-        elif f == 'MISSING_SD':
-            words.append('no SD available')
-        elif f == 'ONE_STANDARD':
-            words.append('only the low standard was usable (the higher one has no value); extrapolated above it')
-        elif f == 'OTHER_BLANK':
-            words.append('standards corrected with the standard blank from the other side of the samples, because '
-                         'their own standard blank read as much as a standard')
-        elif f == 'OTHER_WAVELENGTH':
-            words.append(f'calculated on another wavelength ({r.channel}), because the chosen one has no value for this sample')
-        elif f == 'DILUTIONS_DIFFER':
-            words.append('the dilutions of this sample differ by more than 10 % (possible matrix effect)')
-        elif f == 'REVIEW':
-            override = next((n for n in r.notes if 'regime override' in n), '')
-            if override:
-                choice = 'low' if 'low-standard' in override else 'high'
-                words.append(f'{choice} standard chosen by the analyst (marked for review)')
-            else:
-                words.append('check this result')
-        else:
-            words.append(f)
-    return ', '.join(words) or 'measured'
 
 
 def plain_block_reason(r, analysis):
@@ -1229,19 +996,18 @@ def plain_block_reason(r, analysis):
     if 'BOUNDARY_REVIEW' in notes:
         return None
     if 'Instrument value/units unavailable' in notes:
-        reason = f'the instrument file has no values for {r.channel}'
+        reason = f'The measurement file has no values for {r.channel}'
     elif 'not measured for this sample' in notes:
         reason = f'{r.channel} was not measured for this sample'
     else:
-        reason = (r.notes[-1] if r.notes else 'the calculation could not be completed').rstrip('.')
+        reason = (r.notes[-1] if r.notes else 'The calculation could not be completed').rstrip('.')
     other = next((n for n in r.notes if n.startswith('Another wavelength was not used') or
                   n.startswith(f'No other wavelength of {r.element} has usable standards')), '')
     if other and other.rstrip('.') != reason:
         reason += '. ' + other.rstrip('.')
     if any(w_.startswith(f'{r.element}: no complete valid standard pairs') for w_ in getattr(analysis, 'warnings', []) or []) \
             or any(n.startswith(f'{r.element}: no complete valid standard pairs') for n in analysis.notes):
-        reason += (f', and no {r.element} wavelength has usable standards '
-                   '(a low and a high standard before and after the samples)')
+        reason += f'. No wavelength of {r.element} has a usable standard'
     return reason
 
 
@@ -1258,214 +1024,204 @@ def lim_text(r):
     return widgets.numeric_text(r.dl)
 
 
-def result_explanation(r, rsd_limit=3.0):
-    """How one result was calculated, as numbered plain steps (HTML)."""
-    import html
-    f = widgets.numeric_text
-    e = html.escape
+def _enough_digits(numbers, calculate, target, at_least=4):
+    """The numbers as texts with so many digits that a reader who puts them into `calculate` gets `target` (a text made
+    by the second function of `target`)."""
+    want, show = target
+    for n in range(at_least, 13):
+        texts = [f'{x:.{n}g}' for x in numbers]
+        try:
+            if show(calculate(*[float(t) for t in texts])) == want:
+                return texts
+        except (ValueError, ZeroDivisionError, OverflowError):
+            break
+    return [f'{x:.10g}' for x in numbers]
 
-    def g(x, n=4):
-        return '-' if x is None or not (-1e15 < x < 1e15) else f'{x:.{n}g}'
 
-    def pct(x):
-        return '-' if x is None or not (-1e15 < x < 1e15) else f'{x:.1f} %'
-    head = (f'<p style="font-size:15px; font-weight:650; margin:0;">{e(r.report_name)}: {e(r.element)}</p>'
-            f'<p style="margin:2px 0 8px 0; color:#475569;">Wavelength {e(r.channel)}</p>')
-    if r.dilution_note:
-        head += f'<p style="margin:0 0 8px 0; color:#1E3A8A;">{e(r.dilution_note)}</p>'
-    if 'OTHER_WAVELENGTH' in r.flags and r.notes:
-        head += f'<p style="margin:0 0 8px 0; color:#7C2D12;">{e(next((n for n in r.notes if n.startswith("Calculated on ")), r.notes[0]))}</p>'
-    if 'OTHER_BLANK' in r.flags:
-        note = next((n for n in r.notes if n.startswith('The standard blank ') and 'were corrected with' in n), '')
-        if note:
-            head += f'<p style="margin:0 0 8px 0; color:#7C2D12;">{e(note)}</p>'
-    shown = 'not calculated' if r.category == 'blocked' else f'{e(r.reported)} {e(r.units)}'
-    head += (f'<p style="font-size:15px; margin:0 0 4px 0;">Result: <b>{shown}</b>'
-             + (f', SD {e(r.sd_display)}' if r.category != 'blocked' and r.sd_display not in ('', 'n/a') else '') + '</p>'
-             f'<p style="margin:0 0 8px 0;">Status: {e(flag_words(r, rsd_limit))}</p>')
+def explanation_steps(r):
+    """How one result was calculated: a list of short sentences. A reader with a calculator gets the same numbers."""
+    def tidy(x, n=4):
+        return f'{x:.{n}g}'
     steps = []
     reps = r.raw_replicates or []
+    ok = 'BLOCKED' not in r.flags and r.report_value is not None
+    kept = [reps[i - 1] for i in r.kept_indices] if reps and r.kept_indices else reps
+    removed = list(r.rejected_indices)
+    mean_used = sum(kept) / len(kept) if removed and kept else r.original_mean
+    has_mean = isinstance(mean_used, (int, float)) and math.isfinite(mean_used)
+    if not ok:
+        if reps:
+            steps.append(f'The instrument measured {wording.names([tidy(x) for x in reps])} mg/L.')
+        return steps
+    drift = any(n.startswith(core.DRIFT_NOTE_START) for n in r.notes)
+    both = any('both sides of the low standard' in n for n in r.notes)
+    c = r.solution_mg_l if r.solution_mg_l is not None else r.corrected_mean_mg_l
+    factor = r.applied_dilution * (r.volume_ml / r.mass_used_g if r.mass_used_g else 1)
+    unit_factor = r.report_value / (c * factor) if c * factor else 1.0
+
+    def shown(x):
+        return core.format_report(x, uf=unit_factor if unit_factor else 1.0)
+    want = shown(r.report_value)
+    line, first = r.cal_slope is not None, r.blank is not None
+    # one set of digits for every number of the calculation
+    numbers = [mean_used, r.blank or 0.0, r.cal_intercept or 0.0, r.cal_slope if line else (r.standard_factor or 1.0)]
+    if drift:
+        def solution(m, b, a, f):
+            return m / f - b
+    else:
+        def solution(m, b, a, f):
+            return (m - b - a) / f
+    if has_mean and not both:
+        m, b, a, f = _enough_digits(numbers, lambda *x: solution(*x) * factor * unit_factor, (want, shown))
+        for n in range(4, 13):                 # the value after the blank and the solution, with enough digits as well
+            y = f'{float(m) - float(b):.{n}g}'
+            if drift or shown((float(y) - float(a)) / float(f) * factor * unit_factor) == want:
+                break
+        for n in range(4, 13):
+            cc = f'{c:.{n}g}'
+            if shown(float(cc) * factor * unit_factor) == want:
+                break
+    else:
+        m, b, a, f, y, cc = tidy(mean_used) if has_mean else '', tidy(r.blank or 0), '', '', '', tidy(c, 6)
     if reps:
-        steps.append(f'The instrument measured {len(reps)} replicates: {e(", ".join(g(x) for x in reps))} mg/L '
-                     f'(RSD {pct(r.rsd_initial)}).')
-        if r.rejected_indices:
-            how = f'by {core.replicate_test_name(getattr(r, "replicate_rule", "grubbs"))} (95 %)'
-            steps.append(f'Replicate{"s" if len(r.rejected_indices) > 1 else ""} '
-                         f'{e(", ".join(str(i) for i in r.rejected_indices))} '
-                         f'{"were" if len(r.rejected_indices) > 1 else "was"} removed {how}. '
-                         f'{len(r.kept_indices)} kept, RSD now {pct(r.rsd_final)}.')
+        text = f'The instrument measured {wording.names([tidy(x) for x in reps])} mg/L.'
+        steps.append(text + ('' if removed or not has_mean else f' The mean is {m} mg/L.'))
+        if removed:
+            who = f'Replicate{"" if len(removed) == 1 else "s"} {wording.names(removed)} {"was" if len(removed) == 1 else "were"} removed'
+            by_hand = next((n for n in r.notes if n.startswith('Excluded by the analyst')), '')
+            reason = re.search(r'\((.+)\); ', by_hand)
+            how = (' by hand' + (f' ({reason[1]})' if reason else '')) if by_hand else f' by {core.replicate_test_name(r.replicate_rule)}'
+            steps.append(f'{who}{how}. The mean of the others is {m} mg/L.')
         else:
-            steps.append(f'All replicates were kept (RSD {pct(r.rsd_final)}).')
+            by_hand = next((n for n in r.notes if n.startswith('All replicates used by the analyst')), '')
+            reason = re.search(r'\((.+)\); ', by_hand)
+            steps.append(f'All replicates are used, chosen by hand ({reason[1]}).' if reason else 'No replicate was removed.')
+    elif has_mean:
+        steps.append(f'The file gives only the average, {m} mg/L.')
+    if r.correction_model == 'instrument':
+        steps.append('The result of the instrument is used without a correction.')
+    elif drift:
+        steps.append(f'There is no standard of {r.element}, so the value was corrected with the drift solution, and the sample blank '
+                     f'was subtracted. {m} \u00f7 {f} \u2212 {b} = {cc} mg/L')
+    elif both:
+        if first:
+            steps.append(f'The sample blank, {b} mg/L, was subtracted from each replicate.')
+        steps.append('The replicates lie on both sides of the low standard, so each one was corrected separately. The mean of the '
+                     f'corrected values is {cc} mg/L.')
     else:
-        steps.append('No replicates were exported for this measurement.')
-    if r.category == 'blocked':
-        reason = '; '.join(r.notes[-2:]) if r.notes else 'the calculation could not be completed'
-        if any('BOUNDARY_REVIEW' in n for n in r.notes):
-            reason = (f'it is not clear whether the low or the high standard applies (low: {g(r.low_candidate_mg_l)} mg/L, '
-                      f'high: {g(r.high_candidate_mg_l)} mg/L). Answer the decision at the top of the page.')
-        steps.append('Not calculated: ' + e(reason))
+        if first:
+            steps.append(f'The sample blank, {b} mg/L, was subtracted. This gives {y} mg/L.')
+        what = 'with the standards' if line else f'with the {r.standard_level:g} mg/L standard' if r.standard_level else 'with the standard'
+        top = f'({y} \u2212 {a})' if float(a) > 0 else f'({y} + {a.lstrip("-")})' if float(a) < 0 else y
+        steps.append(f'The value was corrected {what}. {top} \u00f7 {f} = {cc} mg/L')
+    if r.mass_used_g:
+        steps.append(f'The sample was solid. {cc} mg/L \u00d7 {r.volume_ml:g} mL \u00f7 {r.mass_used_g:.6g} g'
+                     + (f' \u00d7 {r.applied_dilution:g} (dilution factor)' if r.applied_dilution != 1 else '')
+                     + f' = {want} {r.units}')
+    elif r.applied_dilution != 1:
+        steps.append(f'The sample was diluted, and the dilution factor is {r.applied_dilution:g}. {cc} \u00d7 {r.applied_dilution:g} = {want} {r.units}')
     else:
-        kept = [reps[i - 1] for i in r.kept_indices if 0 < i <= len(reps)] if r.rejected_indices and reps else []
-        if kept:
-            mean_used = sum(kept) / len(kept)
-            label = 'Mean of the kept replicates'
-        else:
-            mean_used = r.original_mean
-            label = "Mean of the replicates (the instrument's own mean)" if reps else 'Mean (from the instrument file)'
-        drift_note = next((n for n in r.notes if n.startswith(core.DRIFT_NOTE_START)), '')
-        if r.correction_model == 'instrument':
-            steps.append(f'{label}: {g(mean_used)} mg/L. This is the instrument\'s own result in the measured solution. It is '
-                         'not corrected; the blanks and standards were only checked.')
-        elif drift_note:
-            steps.append(f'{label}: {g(mean_used)} mg/L. ' + e(drift_note)
-                         + f' Result: {g(r.corrected_mean_mg_l)} mg/L in the measured solution.')
-        else:
-            y = mean_used - r.blank if mean_used is not None and r.blank is not None else None
-            one_blank = next((n for n in r.notes if n.startswith('The run has a sample blank on one side')), '')
-            where = (re.search(r'\(measurement (\d+)\)', one_blank) if one_blank else None)
-            how_blank = (f'measurement {where.group(1)}, the only sample blank, not interpolated' if where else
-                         'interpolated between the blanks before and after the samples')
-            steps.append(f'{label}: {g(mean_used)} mg/L. The sample blank ({g(r.blank)} mg/L, {how_blank}) '
-                         f'was subtracted: y = {g(y)} mg/L.')
-            one_sided = next((n for n in r.notes if n.startswith('Standards were measured on one side of this sample')), '')
-            if one_sided:
-                steps.append(e(one_sided))
-            planned_one = next((n for n in r.notes if n.startswith('The run has one standard for ')), '')
-            one_standard = any(n.startswith('Only the ') and 'standard was usable' in n for n in r.notes)
-            both_lines = any(n.startswith('Replicates on both sides of the low standard') for n in r.notes)
-            if planned_one:
-                steps.append(f'The run has one standard for {e(r.element)} ({f(r.standard_level)} mg/L): line through zero '
-                             f'and this standard, y \u00f7 {g(r.cal_slope, 6)} = {g(r.corrected_mean_mg_l)} mg/L in the '
-                             'measured solution.'
-                             + (' This is above the standard, so it is extrapolated.' if 'ONE_STANDARD' in r.flags else ''))
-            elif one_standard:
-                steps.append(f'Only the {f(r.standard_level)} mg/L standard was usable (the instrument gave no value for the '
-                             f'higher standard): line through zero and that standard, y \u00f7 {g(r.cal_slope, 6)} = '
-                             f'{g(r.corrected_mean_mg_l)} mg/L in the measured solution.'
-                             + (' This is above the standard, so it is extrapolated.' if 'ONE_STANDARD' in r.flags else ''))
-            elif both_lines:
-                steps.append('The kept replicates lie on both sides of the low standard, so each replicate was converted '
-                             'with its own line (through zero and the low standard below it, through the low and the high '
-                             f'standard above it). The result is their mean, {g(r.corrected_mean_mg_l)} mg/L in the '
-                             f'measured solution, and their SD.')
-            elif r.correction_model == 'two_point':
-                if r.cal_intercept == 0:
-                    steps.append(f'At or below the low standard, so on the calibration line through zero and the low standard: '
-                                 f'y \u00f7 {g(r.cal_slope, 6)} = {g(r.corrected_mean_mg_l)} mg/L in the measured solution.')
-                else:
-                    # (y - b) with a negative intercept is written (y + |b|), not (y - -b)
-                    sign = '\u2212' if r.cal_intercept > 0 else '+'
-                    steps.append(f'Above the low standard, so on the calibration line through the low and the high standard '
-                                 f'(slope {g(r.cal_slope, 6)}, intercept {g(r.cal_intercept, 4)}): (y {sign} '
-                                 f'{g(abs(r.cal_intercept), 4)}) \u00f7 {g(r.cal_slope, 6)} = {g(r.corrected_mean_mg_l)} mg/L '
-                                 'in the measured solution.')
-            else:
-                steps.append(f'Divided by the standard factor of the {f(r.standard_level)} mg/L standard ({g(r.standard_factor, 6)}): '
-                             f'{g(r.corrected_mean_mg_l)} mg/L in the measured solution.')
-        if r.units == 'mg/kg' and r.volume_ml is None and r.mass_used_g is None:
-            steps.append(f'Multiplied by the dilution factor {f(r.applied_dilution)}. The instrument was calibrated with '
-                         'solid standards, so its concentration is already in the solid (mg/kg); no mass or volume is '
-                         'applied.')
-        elif r.units == 'mg/kg':
-            steps.append(f'Converted to mg/kg: \u00d7 final volume {f(r.volume_ml)} mL \u00f7 mass {f(r.mass_used_g)} g '
-                         f'\u00d7 dilution {f(r.applied_dilution)}.')
-        else:
-            steps.append(f'Multiplied by the dilution factor {f(r.applied_dilution)}.')
-        if any(fl.startswith('BELOW_') for fl in r.flags):
-            steps.append(f'Calculated value {g(r.report_value)} {e(r.units)} is below the limit of {lim_text(r)} {e(r.units)} '
-                         f'({e(r.limit_kind)}), so it is reported as "{e(r.reported)}".')
-        elif r.dl is None:
-            steps.append(f'Result {e(r.reported)} {e(r.units)}. There is no reporting limit for this wavelength.')
-        else:
-            steps.append(f'Result {e(r.reported)} {e(r.units)} (limit {lim_text(r)} {e(r.units)}, {e(r.limit_kind)}).')
-    if r.units == 'mg/kg' and r.volume_ml is None and r.mass_used_g is None:
-        steps = [x.replace('mg/L', 'mg/kg') for x in steps]     # calibrated with solid standards
-    body = ''.join(f'<li style="margin-bottom:4px;">{x}</li>' for x in steps)
-    foot = (f'<p style="color:#475569; margin-top:8px;">Measurement {r.sequence}, autosampler position {r.position}, '
-            f'instrument name "{e(r.sample_id)}"' + (f', file {e(Path(r.source).name)}' if r.source else '') + '.</p>')
-    other = [n for n in r.notes if 'BOUNDARY_REVIEW' not in n]
-    if other:
-        foot += '<p style="color:#475569;">Notes: ' + e(' '.join(other)) + '</p>'
-    return (head + '<p style="font-weight:650; margin:4px 0;">How it was calculated</p>'
-            f'<ol style="margin-left:-20px;">{body}</ol>' + foot)
+        steps.append('The sample was not diluted, so this is the result.')
+    if r.units.startswith(('mg/kg', 'g/kg', '%', '\u00b5g/kg', 'mg/100')) and not r.mass_used_g:
+        steps = [x.replace('mg/L', 'mg/kg') for x in steps]           # calibrated with solid standards
+        steps.append('The instrument was calibrated with solid standards, so no mass or volume is needed.')
+    return steps
+
+
+def explanation_notes(r):
+    """What a reader must know about a result besides its calculation."""
+    out = []
+    for n in r.notes:
+        if n.startswith('Calculated on '):
+            out.append(word_report._other_wavelength_text(r))
+        elif n.startswith('The run has a sample blank on one side'):
+            out.append('There was only one sample blank, so the same value was subtracted from all samples.' if 'one side of the samples only'
+                       in n else '')
+        elif n.startswith('Standards were measured on one side'):
+            out.append('The standards were measured on one side of this sample only, so changes during the run were not corrected.')
+        elif n.startswith('The standard blank ') and 'were corrected with' in n:
+            out.append(n)
+        elif n.startswith('The dilutions differ'):
+            out.append(n)
+    if r.dilution_note:
+        out.append(r.dilution_note)
+    return [x for x in dict.fromkeys(out) if x]
+
+
+def result_explanation(r, rsd_limit=3.0):
+    """How one result was calculated, in short numbered steps (HTML)."""
+    import html
+    e = html.escape
+    element, wavelength, view = core.split_channel(r.channel) if r.channel else (r.element, '', '')
+    head = (f'<p style="font-size:16px; font-weight:700; margin:0;">{e(r.report_name)}, {e(r.element)}</p>'
+            f'<p style="margin:2px 0 8px 0; color:#475569;">Wavelength {e(wavelength)} nm'
+            + (f', {e(view)}' if view and not view.startswith('unknown') else '') + '</p>')
+    blocked = 'BLOCKED' in r.flags
+    sd = '' if r.sd_display in ('', core.NO_SD) else f' (SD {e(r.sd_display)})'
+    head += f'<p style="font-size:15px; margin:0;"><b>{"Not calculated" if blocked else e(r.reported) + " " + e(r.units)}</b>{sd}</p>'
+    if blocked:
+        status = (plain_block_reason(r, type('A', (), {'notes': []})()) or 'Choose the low or the high standard above.').rstrip('.') + '.'
+    else:
+        status = wording.status_text(r) + '.'
+        if status == 'No limit.':
+            status = 'You have not added a limit for this wavelength.'
+        elif status.startswith('Below the limit (') and status.endswith(').'):
+            status = status[:-1] + f', so it is shown as {r.reported}.'
+    head += f'<p style="margin:3px 0 8px 0;">{e(status)}</p>'
+    steps = explanation_steps(r)
+    body = ('<p style="font-weight:700; margin:0;">How it was calculated</p><ol style="margin:4px 0 8px -18px;">'
+            + ''.join(f'<li style="margin:3px 0;">{e(x)}</li>' for x in steps) + '</ol>') if steps and not blocked else ''
+    notes = ''.join(f'<p style="color:#475569; margin:4px 0;">{e(x)}</p>' for x in explanation_notes(r))
+    place = f'Measurement {r.sequence}' + (f', tray position {r.position}' if r.position is not None else '')
+    if r.sample_id != r.report_name:
+        place += f', name in the file "{r.sample_id}"'
+    if r.source:
+        place += f', file "{Path(r.source).name}"'
+    return head + body + notes + f'<p style="color:#475569; margin:8px 0 0 0;">{e(place)}</p>'
 
 
 RESULTS_HELP = (
-    '## This page\n'
-    'Every result of every sample is shown. Click a result to see, step by step, how it was calculated (on the right).\n\n'
-    '## Colours\n'
-    'White = measured. Grey = below the limit, shown as "<limit". Orange = needs attention (for example imprecise '
-    'after blank subtraction). Red = not '
-    'calculated. The filter buttons above the table have the same colours and show only that group when clicked. '
-    'The same colours are used in the exported workbooks.\n'
-    'A result without a reporting limit is white, and its status says "no reporting limit". It is orange only when it is '
-    'imprecise (RSD above 10 %), zero or negative, or has another reason to check it.\n'
-    'Below the limit is a normal outcome, not an error. Near zero the replicates scatter a lot, so a high RSD on a '
-    'below-limit result is expected; such results count as "below limit". Their flag stays in the details and in the '
-    'export.\n'
-    '★ after a value: the sample was measured at more than one dilution, and this is the dilution Plasmatti recommends '
-    'for this element. It is the least diluted result that is inside the calibration range, above the limit, and agrees '
-    'within 10 % with the next dilution. The next dilution can check it only when it reads at least 25 times the limit; '
-    'otherwise the explanation of the result says "not checked". When the least diluted result is below the limit, '
-    'the star is on that one. All dilutions are exported, and the choice is yours.\n'
-    '↑ after a value: above the highest standard (extrapolated); dilute the sample and measure again.\n'
-    '† after a value: corrected with a standard that reads more than 10 % from its nominal value; the result may be '
-    'biased.\n'
-    '‡ after a value: only for results without correction: the sample blank is not close to zero.\n'
-    'These marks are information: the colour of the result does not change. They are also shown in the '
-    'exported workbooks and in the Remarks column.\n'
-    'When the chosen wavelength has no value for one sample (for example saturated), the sample is calculated on '
-    'another wavelength of the same element, but only if that wavelength agrees with the chosen one on the other '
-    'samples (at least 5 samples above the limit, not above the highest standard and without high scatter on both, '
-    'median ratio 0.90 to 1.10, at least 75 % of them within 10 %). Such a result is orange, and its explanation names the wavelength. Otherwise it stays red, with the '
-    'reason.\n'
-    'When the standard blank on one side of the samples reads as much as a standard (for example a wrong solution '
-    'in the tube), the standards on that side are corrected with the standard blank of the other side, but only '
-    'if the standards themselves fit that blank. Such a result is orange, and its explanation gives both blanks.\n\n'
-    '## Checks\n'
-    'The orange bar "Checks" opens: standards more than 10 % from their known value (grouped when one standard reading '
-    'is off for several elements), results above the highest standard, and results that could not be calculated with '
-    'the reason. They are information only; no result is changed.\n\n'
-    '## Grid or List\n'
-    'The grid shows samples in rows and elements in columns, like the exported workbook. The list shows one result '
-    'per row with its status.\n\n'
-    '## Changing something\n'
-    'Click an earlier step in the list on the left (for example "4. Calculation rules"), change it, and click Next '
-    'until you are back here; the results are calculated again. "More" (bottom right) opens the identification of '
-    'samples, blanks and standards, the method and wavelengths, and all processing notes. "Choice of wavelengths" shows '
-    'every wavelength of every element with the numbers that decided the choice.')
-
-
+    '## What to do here\n'
+    'Click a result to see how it was calculated. If there is an orange line at the top, click it and read what to check. Then '
+    'click Next.\n'
+    '## The colors\n'
+    '| White | The result is above the limit, or there is no limit.\n'
+    '| Gray | The result is below the limit.\n'
+    '| Orange | The result needs attention.\n'
+    '| Red | The result was not calculated.\n'
+    '## The marks\n'
+    '| \u2191 | The result is above the highest standard. If you have no other dilution of the sample, dilute it and measure it again.\n'
+    '| \u2020 | A standard was more than 10 % wrong, so the result can be less accurate.\n'
+    '| \u2021 | The sample blank was not close to zero, so the result can be less accurate.\n'
+    '| \u2605 | The sample was measured with several dilutions, and Plasmatti recommends this one.\n'
+    '## How can I change something?\n'
+    'Click a step on the left, for example "3. Samples", and change your answer. To choose the replicates of one result, click the '
+    'result and then "Choose the replicates".\n'
+    '## The buttons at the bottom\n'
+    '| Save project | Save everything and continue later.\n'
+    '| Choice of wavelengths | See which wavelength was used for each element, and why.\n'
+    '| Plots | See the replicates and the standards as plots.')
 EXPORT_HELP = (
-    '## This page\n'
-    'The folder is filled in with the folder of the run\'s measurement file, so the results are kept with the run. '
-    'Click Browse to choose another folder. Plasmatti makes a new folder there each time, named after the run and '
-    'the date, so nothing is ever overwritten and the run\'s own files are not changed.\n\n'
-    '## The five files\n'
-    'ICP results - review.xlsx: the results for checking, in the report layout, coloured as '
-    'on the Results page, with remarks and a Notes sheet.\n'
-    'ICP results - report.xlsx: the results for the researcher on one sheet, in the same layout without colours '
-    'or remarks, with the numbers stored rounded as shown, every dilution of a sample on its own row (★ = recommended), and how to cite Plasmatti. For solid samples it shows mg/kg only, with one limit per '
-    'element: the average of the samples\' limits, rounded up. When the limits differ too much (for example results '
-    'from different dilutions), the limit of each sample is listed under the table.\n'
-    'Detailed explanations.docx: every calculation in words and formulas: the rules, the wavelength choice, the '
-    'standards, one result worked out in full per element and a table of every sample.\n'
-    'Detailed calculations.xlsx: the same numbers as tables (every replicate, blank, standard and decision), to sort, '
-    'filter and check.\n'
-    'Project.plasmati.json: the saved project. Open it later with "More options" → "Open saved project" on the Import '
-    'page, even if the instrument files have been moved.\n\n'
-    'Usually only ICP results - report.xlsx goes to the researcher; keep the other files with the run.\n\n'
-    '## Citation\n'
-    'If you use Plasmatti in your work, please cite the article shown at the bottom of the page ("Copy citation").\n\n'
-    '## If something goes wrong\n'
-    '"Access is denied": Windows does not allow writing in that folder (company protection sometimes blocks '
-    'Documents or a network folder). Choose another folder, for example the Desktop or a project folder.')
+    '## What to do here\n'
+    '1. Check the folder. Usually it is the folder of your measurement file. Click "Browse" to choose another one.\n'
+    '2. Click "Export". Plasmatti makes a new folder with five files. Your own files are never changed, and earlier results are '
+    'never overwritten.\n'
+    '## Which file do I need?\n'
+    '| To check the results | ICP results - review.xlsx\n'
+    '| To share the results | ICP results - report.xlsx\n'
+    '| To see how a result was calculated | Detailed explanations.docx\n'
+    '| To see all numbers in tables | Detailed calculations.xlsx\n'
+    '| To continue later | Project.plasmatti.json\n'
+    'To continue later, open the project file in Step 1 with "Open saved project". This also works if the instrument files were '
+    'moved.\n'
+    '## If the files cannot be saved\n'
+    'Windows sometimes does not allow a program to write in a folder. Choose another folder, for example the Desktop.')
 # --------------------------------------------------------------------------
-# Advanced tools: plots of the data behind the results (read only)
+# Plots of the data behind the results
 # --------------------------------------------------------------------------
 
-PLOT_BLUE, PLOT_ORANGE, PLOT_GREEN, PLOT_RED, PLOT_GREY = '#1D4ED8', '#C2410C', '#15803D', '#B91C1C', '#64748B'
-PLOT_LEVEL_COLOURS = ['#1D4ED8', '#C2410C', '#15803D', '#7C3AED', '#0E7490', '#A16207']
+PLOT_BLUE, PLOT_ORANGE, PLOT_GREEN, PLOT_RED, PLOT_GRAY = '#1D4ED8', '#C2410C', '#15803D', '#B91C1C', '#64748B'
+PLOT_LEVEL_COLORS = ['#1D4ED8', '#C2410C', '#15803D', '#7C3AED', '#0E7490', '#A16207']
 
 def nice_ticks(lo, hi, count=6):
     """Round tick values between lo and hi."""
@@ -1482,11 +1238,13 @@ def nice_ticks(lo, hi, count=6):
     return out
 
 def tick_text(v):
-    """A number for an axis label: 3 significant digits for very small or large values, otherwise 6."""
+    """A number for an axis label, for example 0.5 or 200,000."""
     if v == 0:
         return '0'
     a = abs(v)
-    return f'{v:.3g}' if a < 1e-3 or a >= 1e5 else f'{v:.6g}'
+    if 1e3 <= a < 1e9 and abs(v - round(v)) < 1e-9 * a:
+        return f'{v:,.0f}'
+    return f'{v:.3g}' if a < 1e-3 or a >= 1e9 else f'{v:.6g}'
 
 class XYPlot(QWidget):
     """A small plot drawn with QPainter: points and lines, hover for the values.
@@ -1502,13 +1260,16 @@ class XYPlot(QWidget):
         self._view = None
         self._drag = None
         self._hits = []
+        self.x_range, self.y_zero, self.whole_x = None, False, False
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setMinimumSize(320, 220)
 
-    def set_plot(self, title, xlabel, ylabel, series, empty_text='No data to show.'):
-        """series: dicts with label, points [(x, y, tooltip)], colour, line (True/False/'dash'/'dot'),
-            marker ('o', 's', 'x' or None), filled (True/False)."""
+    def set_plot(self, title, xlabel, ylabel, series, empty_text='No data to show.', x_range=None, y_zero=False, whole_x=False):
+        """series: dicts with label, points [(x, y, tooltip)], color, line (True/False/'dash'/'dot'),
+            marker ('o', 's', 'x' or None), filled (True/False). x_range: the x values to show; y_zero: the axis starts at
+            zero; whole_x: only whole numbers on the x axis."""
+        self.x_range, self.y_zero, self.whole_x = x_range, y_zero, whole_x
         self.title, self.xlabel, self.ylabel = title, xlabel, ylabel
         self.series = [s for s in series if s.get('points')]
         self.empty_text = empty_text
@@ -1521,12 +1282,23 @@ class XYPlot(QWidget):
         if not xs or not ys:
             return None
         x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        if self.x_range:
+            x0, x1 = self.x_range
+        if self.y_zero:
+            y0, y1 = min(0.0, y0), max(0.0, y1)
         if x1 == x0:
             x0, x1 = x0 - (abs(x0) or 1) * .1, x1 + (abs(x1) or 1) * .1
         if y1 == y0:
             y0, y1 = y0 - (abs(y0) or 1) * .1, y1 + (abs(y1) or 1) * .1
         px, py = (x1 - x0) * .06, (y1 - y0) * .08
-        return [x0 - px, x1 + px, y0 - py, y1 + py]
+        return [x0 - px, x1 + px, y0 - (py if y0 < 0 or not self.y_zero else 0), y1 + py]
+
+    def x_ticks(self, view):
+        ticks = nice_ticks(view[0], view[1])
+        if not self.whole_x:
+            return ticks
+        whole = [t for t in ticks if abs(t - round(t)) < 1e-9]
+        return whole if len(whole) > 1 or view[1] - view[0] < 1 else list(range(math.ceil(view[0]), math.floor(view[1]) + 1))
 
     def legend_layout(self):
         """Legend entries in rows above the plot: [(x, y, series)], and the height they take."""
@@ -1563,13 +1335,13 @@ class XYPlot(QWidget):
             f.setBold(False)
             p.setFont(f)
         if view is None:
-            p.setPen(QColor(PLOT_GREY))
+            p.setPen(QColor(PLOT_GRAY))
             p.drawText(self.rect(), Qt.AlignCenter | Qt.TextWordWrap, self.empty_text)
             p.end()
             return
         r = self.frame()
         p.setPen(QPen(QColor('#E2E8F0'), 1))
-        for t in nice_ticks(view[0], view[1]):
+        for t in self.x_ticks(view):
             q = self.to_px(t, view[2], view, r)
             p.drawLine(QPointF(q.x(), r.top()), QPointF(q.x(), r.bottom()))
         for t in nice_ticks(view[2], view[3]):
@@ -1577,7 +1349,7 @@ class XYPlot(QWidget):
             p.drawLine(QPointF(r.left(), q.y()), QPointF(r.right(), q.y()))
         p.setPen(QPen(QColor('#334155'), 1))
         p.drawRect(r)
-        for t in nice_ticks(view[0], view[1]):
+        for t in self.x_ticks(view):
             q = self.to_px(t, view[2], view, r)
             p.drawText(QRectF(q.x() - 40, r.bottom() + 4, 80, 16), Qt.AlignHCenter | Qt.AlignTop, tick_text(t))
         for t in nice_ticks(view[2], view[3]):
@@ -1592,12 +1364,12 @@ class XYPlot(QWidget):
         p.setClipRect(r)
         self._hits = []
         for s in self.series:
-            colour = QColor(s.get('colour', PLOT_BLUE))
+            color = QColor(s.get('color', PLOT_BLUE))
             pts = [(x, y, tip) for x, y, tip in s['points'] if x is not None and y is not None
                    and math.isfinite(x) and math.isfinite(y)]
             line = s.get('line')
             if line and len(pts) > 1:
-                pen = QPen(colour, 1.6)
+                pen = QPen(color, 1.6)
                 if line == 'dash':
                     pen.setStyle(Qt.DashLine)
                 elif line == 'dot':
@@ -1615,15 +1387,15 @@ class XYPlot(QWidget):
                     self._hits.append((q, tip))
                 if not marker:
                     continue
-                p.setPen(QPen(colour, 1.6))
-                p.setBrush(QBrush(colour) if s.get('filled', True) else QBrush(QColor('#FFFFFF')))
+                p.setPen(QPen(color, 1.6))
+                p.setBrush(QBrush(color) if s.get('filled', True) else QBrush(QColor('#FFFFFF')))
                 self.draw_marker(p, marker, q, 4.5)
         self.draw_overlay(p, view, r)
         p.setClipping(False)
         for x0, y0, s in self.legend_layout()[0]:
             y = y0 + 9
-            colour = QColor(s.get('colour', PLOT_BLUE))
-            pen = QPen(colour, 1.6)
+            color = QColor(s.get('color', PLOT_BLUE))
+            pen = QPen(color, 1.6)
             if s.get('line') == 'dash':
                 pen.setStyle(Qt.DashLine)
             elif s.get('line') == 'dot':
@@ -1632,8 +1404,8 @@ class XYPlot(QWidget):
             if s.get('line'):
                 p.drawLine(QPointF(x0, y), QPointF(x0 + 22, y))
             if s.get('marker'):
-                p.setPen(QPen(colour, 1.6))
-                p.setBrush(QBrush(colour) if s.get('filled', True) else QBrush(QColor('#FFFFFF')))
+                p.setPen(QPen(color, 1.6))
+                p.setBrush(QBrush(color) if s.get('filled', True) else QBrush(QColor('#FFFFFF')))
                 self.draw_marker(p, s['marker'], QPointF(x0 + 11, y), 3.5)
             p.setPen(QColor('#0F172A'))
             p.drawText(QRectF(x0 + 28, y - 8, 400, 16), Qt.AlignLeft | Qt.AlignVCenter, s['label'])
@@ -1669,7 +1441,7 @@ class XYPlot(QWidget):
         self.update()
 
     def wheelEvent(self, event):
-        # wheel: both axes; Shift: only the vertical axis; Ctrl: only the horizontal axis (as in CHNSetti)
+        # wheel: both axes; Shift: only the vertical axis; Ctrl: only the horizontal axis
         view = self._view or self.limits()
         if view is None:
             return
@@ -1735,7 +1507,7 @@ class XYPlot(QWidget):
             QToolTip.hideText()
 
 class SpectrumPlot(XYPlot):
-    """An emission spectrum with the integration window drawn as in CHNSetti: the shaded peak area with its two
+    """An emission spectrum with the integration window: the shaded peak area with its two
         edges on the curve and the two background correction points (BGC) joined by the straight background line. All four are dragged
         along the curve and may sit between two measured points (0.01 point); the arrow keys move the marker last
         used by one point (Shift: 10, Ctrl: 0.1). A label on the peak gives the net intensity and, while dragging,
@@ -1744,7 +1516,7 @@ class SpectrumPlot(XYPlot):
     HANDLES = ('start', 'end', 'left', 'right')
     # WinLab32's words: the "Peak Area" algorithm sums the measured points between the two peak area markers
     # ("Points Per Peak" in the method); BGC1 and BGC2 are the background correction points, either one on either side.
-    NAMES = {'start': 'Peak area', 'end': 'Peak area', 'left': 'BGC', 'right': 'BGC'}
+    NAMES = {'start': 'Peak', 'end': 'Peak', 'left': 'Background', 'right': 'Background'}
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1797,12 +1569,12 @@ class SpectrumPlot(XYPlot):
         p.setPen(Qt.NoPen)
         p.setBrush(fill)
         p.drawPath(path)
-        p.setPen(QPen(QColor(PLOT_ORANGE), 2))
+        p.setPen(QPen(QColor(PLOT_RED), 2))
         p.drawLine(pt(w['left'], y0), pt(w['right'], y1))
         ref = self.reference
         if ref and any(abs(ref[k] - w[k]) > 1e-9 for k in self.HANDLES):
             # where the instrument's own points are: faint, so the analyst sees both
-            faint = QColor(PLOT_GREY)
+            faint = QColor(PLOT_GRAY)
             faint.setAlpha(150)
             pen = QPen(faint, 1.2, Qt.DashLine)
             p.setPen(pen)
@@ -1821,7 +1593,7 @@ class SpectrumPlot(XYPlot):
         for name in self.HANDLES:
             q = pt(w[name], val(w[name]))
             hot = self.hover == name or self._handle == name
-            c = QColor(PLOT_ORANGE if name in ('left', 'right') else PLOT_BLUE)
+            c = QColor(PLOT_RED if name in ('left', 'right') else PLOT_BLUE)
             if not r.adjusted(-1, -1, 1, 1).contains(q):
                 # outside the view: an arrow at the edge shows where it is
                 x = min(max(q.x(), r.left() + 8), r.right() - 8)
@@ -1865,15 +1637,15 @@ class SpectrumPlot(XYPlot):
             return
         a, b, rr = cal['line']
         fm = p.fontMetrics()
-        foot = f'r = {rr:.5f}   read back {cal["low"]:.1f} to {cal["high"]:.1f} %'
-        width = max(230, fm.horizontalAdvance(foot) + 20, fm.horizontalAdvance('Calibration with this window') + 20)
+        foot = f'r = {rr:.5f}   standards {cal["low"]:.1f} to {cal["high"]:.1f} %'
+        width = max(230, fm.horizontalAdvance(foot) + 20, fm.horizontalAdvance('Calibration with these points') + 20)
         box = QRectF(r.right() - width - 6, r.top() + 6, width, 170)
         self._inset = box
         p.setPen(QPen(QColor('#94A3B8'), 1))
         p.setBrush(QColor(255, 255, 255, 240))
         p.drawRoundedRect(box, 3, 3)
         p.setPen(QColor('#0F172A'))
-        p.drawText(QRectF(box.left(), box.top() + 3, box.width(), fm.height()), Qt.AlignCenter, 'Calibration with this window')
+        p.drawText(QRectF(box.left(), box.top() + 3, box.width(), fm.height()), Qt.AlignCenter, 'Calibration with these points')
         p.drawText(QRectF(box.left(), box.bottom() - fm.height() - 3, box.width(), fm.height()), Qt.AlignCenter, foot)
         area = QRectF(box.left() + 12, box.top() + fm.height() + 8, box.width() - 24, box.height() - 2 * fm.height() - 18)
         xs = [x for x, _ in cal['points']]; ys = [y for _, y in cal['points']]
@@ -1895,9 +1667,9 @@ class SpectrumPlot(XYPlot):
         """Net intensity on the plot, where it does not cover the curve or a marker."""
         w = self.window
         net = spectra.window_net(self.curve, w)
-        lines = [f'net intensity {net:.6g}']
+        lines = [f'Peak intensity {net:,.0f}' if abs(net) >= 1000 else f'Peak intensity {net:.4g}']
         if self._handle and self._drag_net:
-            lines.append(f'{100 * (net - self._drag_net) / abs(self._drag_net):+.2f} % since the drag started')
+            lines.append(f'{100 * (net - self._drag_net) / abs(self._drag_net):+.2f} % since you started to move it')
         fm = p.fontMetrics()
         width = max(fm.horizontalAdvance(t) for t in lines) + 16
         height = fm.height() * len(lines) + 8
@@ -2028,58 +1800,51 @@ class SpectrumPlot(XYPlot):
         event.accept()
 
 SPECTRA_HELP = (
-    '## What this tab shows\n'
-    'For every wavelength the instrument records a short spectrum around the line in each replicate. It adds the '
-    'measured points at the top of the peak (the peak area, shaded; "Points Per Peak" in the WinLab method, 3 here) '
-    'and subtracts a straight background line through two background correction points (BGC, one on each side; '
-    'BGC1 and BGC2 in the WinLab method). These positions are set in the instrument\'s method; Plasmatti reads them '
-    'from the instrument database, so the window shown at first is the instrument\'s own window. The dotted green '
-    'line only marks the line\'s wavelength: it is not used in the calculation.\n\n'
-    '## Should the window be moved?\n'
-    'Usually not. The instrument\'s window is right for most wavelengths and samples, and moving it out of habit, or '
-    'to get a result that looks better, makes the result depend on the person instead of the measurement. Use this '
-    'tab mainly to look: in the samples, the BGC points should sit on flat background, as in the blank and '
-    'the standards.\n\n'
-    '## When moving can be justified\n'
-    'BGC points: when the sample\'s spectrum shows that a BGC point sits on a line of another element '
-    '(too much is subtracted, the result comes out too low or even negative), or on a slope or bump that comes from '
-    'the sample and not from the standards. Move it to a flat place close to the peak, where sample, blank and '
-    'standards all look like background.\n'
-    'Peak area: rarely, only when the peak in the samples is shifted or broader than in the standards. A wider '
-    'peak area mostly adds noise. Another wavelength of the same element is often the better choice.\n\n'
-    '## If you move something\n'
-    '1. Decide from the spectra, not from the result: you should be able to point to what is wrong at the old place.\n'
-    '2. Look at several samples and at the standards, not only one sample.\n'
-    '3. Check the effect: the standards should still read back correctly (tab Instrument calibration), and the '
-    'results should not change in a way the spectrum does not explain.\n'
-    '4. Consider another wavelength of the element first.\n'
-    'The window always belongs to the whole wavelength (every standard, blank and sample), nothing changes until '
-    '"Apply to this wavelength", and the outputs record the window and the line. "Back to the instrument\'s values" '
-    'undoes it.')
+    '## What you see\n'
+    'For each replicate, the instrument measures a small spectrum around the wavelength. The blue area is the peak. The two red '
+    'points show the background, and the red line between them is subtracted from the peak. The dotted green line shows the '
+    'wavelength.\n'
+    'All solutions use the same points at one wavelength.\n'
+    '## What to check\n'
+    'Look at some samples. The two red points should be on the flat background and not on another peak. Usually you do not need to '
+    'change anything.\n'
+    '## When can I move a point?\n'
+    'Move a red point if it is on the peak of another element, because then the result is too low. Put it on a flat place close to '
+    'the peak. The place must also be flat for the blanks and the standards.\n'
+    'Decide from the spectrum and not from the result. Another wavelength of the element is often a better choice.\n'
+    '## How to move a point\n'
+    'Drag it with the mouse, or click it and use the arrow keys. Hold Ctrl for smaller steps and Shift for larger steps.\n'
+    'Nothing changes in the results until you click "Use for all samples".\n'
+    '## The buttons\n'
+    '| Find the peak automatically | Plasmatti finds the peak in the standards and moves the points.\n'
+    '| Reset the points | Move the points back to the places that the instrument used.\n'
+    '| Use for all samples | Plasmatti calculates all solutions at this wavelength again, also the calibration and the standards. The '
+    'exported files say which points you used.\n'
+    '| Undo | Use the values of the instrument again.')
+
 
 class AdvancedToolsDialog(QDialog):
-    """Plots of the data behind the results. Opening it, or anything done in it, never changes a result."""
+    """The window "Plots": the data behind the results. Only "Use for all samples" in the tab Spectra changes results."""
 
     def __init__(self, parent, project, analysis, element=None, sequence=None, adopt=None):
-        """adopt: called with a change, a function that changes a project (Apply in the Spectra tab). The host
+        """adopt: called with a change, a function that changes a project (Use for all samples). The host
             applies it to its project as it is at that moment (the window is not modal, so the project can have changed
             since the dialog opened) and returns (project, analysis) as they are afterwards. Without it, the Spectra
-            tab cannot apply a window."""
+            tab cannot change a result."""
         super().__init__(parent)
         self.adopt = adopt
-        self.setWindowTitle('Advanced tools')
+        self.setWindowTitle('Plots')
         self.resize(1180, 780)
         self.project, self.analysis = project, analysis
         _, _, self.model = explanations.calculation_model(project, analysis)
         self.elements = {e['element']: e for e in self.model['elements']}
         v = QVBoxLayout(self)
-        note = QLabel('These plots show the data behind the results. Nothing here changes a result, except "Apply to this '
-                      'wavelength" in the Spectra tab, which can be undone. Point at a symbol to see its values; the mouse '
-                      'wheel zooms, dragging moves the view and a double-click shows everything again.')
+        note = QLabel('Point at a symbol to see its value. Zoom with the mouse wheel, drag to move the plot, and double-click to see '
+                      'everything again.')
         note.setWordWrap(True)
         v.addWidget(note)
         row = QHBoxLayout()
-        row.addWidget(QLabel('Element:'))
+        row.addWidget(QLabel('Element'))
         self.element_box = QComboBox()
         for e in self.elements:
             chosen = self.elements[e]['chosen']
@@ -2093,7 +1858,7 @@ class AdvancedToolsDialog(QDialog):
         rep = QWidget()
         rl = QHBoxLayout(rep)
         self.rep_list = QListWidget()
-        self.rep_list.setMaximumWidth(400)
+        self.rep_list.setMaximumWidth(330)
         rl.addWidget(self.rep_list)
         right = QVBoxLayout()
         self.rep_plot = XYPlot()
@@ -2106,42 +1871,39 @@ class AdvancedToolsDialog(QDialog):
         # Spectra
         spe = QWidget()
         sl = QVBoxLayout(spe)
-        widgets.help_row(sl, self, 'The window starts as the instrument\'s own. Usually it should not be moved: look here that '
-                   'the BGC points sit on flat background in the samples.', 'Spectra', SPECTRA_HELP)
+        widgets.help_row(sl, self, 'Usually you do not need to change anything here. Check that the two red points are on the flat '
+                         'background.', 'Instructions for the spectra', SPECTRA_HELP)
         top = QHBoxLayout()
-        top.addWidget(QLabel('Wavelength:'))
+        top.addWidget(QLabel('Wavelength'))
         self.spec_channel = QComboBox()
         self.spec_channel.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.spec_channel.setMinimumWidth(220)
         top.addWidget(self.spec_channel)
         top.addSpacing(16)
-        top.addWidget(QLabel('Compare with:'))
-        self.spec_blank = QCheckBox('nearest sample blank')
+        top.addWidget(QLabel('Show also'))
+        self.spec_blank = QCheckBox('Sample blank')
         self.spec_blank.setChecked(True)
-        self.spec_std = QCheckBox('highest calibration standard')
+        self.spec_std = QCheckBox('Highest calibration standard')
         self.spec_std.setChecked(False)     # often far taller than a sample's peak
         top.addWidget(self.spec_blank)
         top.addWidget(self.spec_std)
         top.addStretch(1)
-        self.spec_found = QPushButton('Find the peak area from the spectra')
-        self.spec_found.setToolTip('Follows the standards\' peak down to the background on both sides, stopping before a '
-                                   'neighbouring peak (as CHNSetti\'s advanced boundaries). Only moves the window.')
+        self.spec_found = QPushButton('Find the peak automatically')
         top.addWidget(self.spec_found)
-        self.spec_reset = QPushButton('Back to the instrument\'s window')
+        self.spec_reset = QPushButton('Reset the points')
         top.addWidget(self.spec_reset)
         sl.addLayout(top)
         act = QHBoxLayout()
         self.spec_state = QLabel('')
         self.spec_state.setWordWrap(True)
         act.addWidget(self.spec_state, 1)
-        self.spec_apply = QPushButton('Apply to this wavelength')
-        self.spec_apply.setToolTip('Work out every solution of this wavelength again with this window and use the new values in the results')
-        self.spec_undo = QPushButton('Back to the instrument\'s values')
+        self.spec_apply = QPushButton('Use for all samples')
+        self.spec_undo = QPushButton('Undo')
         act.addWidget(self.spec_apply)
         act.addWidget(self.spec_undo)
         mid = QHBoxLayout()
         self.spec_list = QListWidget()
-        self.spec_list.setMaximumWidth(400)
+        self.spec_list.setMaximumWidth(330)
         mid.addWidget(self.spec_list)
         self.spec_plot = SpectrumPlot()
         mid.addWidget(self.spec_plot, 1)
@@ -2152,7 +1914,11 @@ class AdvancedToolsDialog(QDialog):
         sl.addWidget(self.spec_text)
         sl.addLayout(act)
         self.spec_tab = spe
-        self.tabs.addTab(spe, 'Spectra')
+        # only when the measurement file contains them (the demos show invented ones)
+        self.has_instrument_data = bool(identification.made_up_spectra(project)
+                                        or ((project.source_comparison or {}).get('instrument_session') or {}).get('path'))
+        if self.has_instrument_data:
+            self.tabs.addTab(spe, 'Spectra')
         self.spectra = None          # {wavelength: grid} of the instrument database, read when first shown
         self.windows = {}            # {wavelength: window}: the window shown (nothing is applied)
         self.start_windows = {}      # {wavelength: (window, median difference from the instrument, the instrument's own)}
@@ -2164,7 +1930,7 @@ class AdvancedToolsDialog(QDialog):
         self.cor_text = QLabel('')
         self.cor_text.setWordWrap(True)
         cl.addWidget(self.cor_text)
-        self.tabs.addTab(cor, 'Standards and correction')
+        self.tabs.addTab(cor, 'Standards')
         # Drift
         dr = QWidget()
         dl = QVBoxLayout(dr)
@@ -2172,7 +1938,10 @@ class AdvancedToolsDialog(QDialog):
         self.blank_plot = XYPlot()
         dl.addWidget(self.drift_plot, 3)
         dl.addWidget(self.blank_plot, 2)
-        self.tabs.addTab(dr, 'Through the run')
+        self.drift_text = QLabel('')
+        self.drift_text.setWordWrap(True)
+        dl.addWidget(self.drift_text)
+        self.tabs.addTab(dr, 'Changes during the run')
         # Instrument calibration
         cal = QWidget()
         kl = QHBoxLayout(cal)
@@ -2181,16 +1950,15 @@ class AdvancedToolsDialog(QDialog):
         self.cal_list.setMaximumWidth(440)
         kl.addWidget(self.cal_list)
         right = QVBoxLayout()
-        self.cal_samples = QCheckBox('Show the samples of this day on the curve')
+        self.cal_samples = QCheckBox('Show my samples')
         self.cal_samples.setChecked(True)
         right.addWidget(self.cal_samples)
         self.cal_plot = XYPlot()
         right.addWidget(self.cal_plot, 3)
-        self.cal_table = QTableWidget(0, 7)
-        self.cal_table.setHorizontalHeaderLabels(['Standard (mg/L)', 'Intensity', 'Read back (mg/L)', 'Recovery (%)',
-                                                  'Residual', 'Line moves without it\n(% of range)', 'Remark'])
+        self.cal_table = QTableWidget(0, 5)
+        self.cal_table.setHorizontalHeaderLabels(['Standard (mg/L)', 'Intensity', 'Calculated (mg/L)', 'Recovery (%)', 'Remark'])
         self.cal_table.verticalHeader().setVisible(False)
-        self.cal_table.horizontalHeader().setSectionResizeMode(6, QHeaderView.Stretch)
+        self.cal_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
         self.cal_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.cal_table.setMaximumHeight(170)
         right.addWidget(self.cal_table, 1)
@@ -2198,7 +1966,8 @@ class AdvancedToolsDialog(QDialog):
         self.cal_text.setWordWrap(True)
         right.addWidget(self.cal_text)
         kl.addLayout(right, 1)
-        self.tabs.addTab(cal, 'Instrument calibration')
+        if self.has_instrument_data:
+            self.tabs.addTab(cal, 'Instrument calibration')
         self.cal_tab = cal
         self.curves = None
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
@@ -2232,11 +2001,13 @@ class AdvancedToolsDialog(QDialog):
     def show_element(self, *_):
         el = self.element()
         self.rep_rows = [r for r, _, _ in el.get('results', [])]
+        names = Counter(r.report_name or r.sample_id for r in self.rep_rows)
         self.rep_list.blockSignals(True)
         self.rep_list.clear()
         for r in self.rep_rows:
-            self.rep_list.addItem(f'{r.report_name or r.sample_id}   (measurement {r.sequence}, position {r.position})')
-            self.rep_list.item(self.rep_list.count() - 1).setToolTip(self.rep_list.item(self.rep_list.count() - 1).text())
+            name = r.report_name or r.sample_id
+            self.rep_list.addItem(name + (f'   (measurement {r.sequence})' if names[name] > 1 else ''))
+            self.rep_list.item(self.rep_list.count() - 1).setToolTip(f'Measurement {r.sequence}')
         self.rep_list.blockSignals(False)
         if self.rep_rows:
             self.rep_list.setCurrentRow(0)
@@ -2270,22 +2041,21 @@ class AdvancedToolsDialog(QDialog):
         if identification.made_up_spectra(self.project):
             self.spectra = self.demo_data()[1]
         elif not day.get('path'):
-            message = ('The spectra are shown only for a session opened from the instrument database (results.mdb): '
-                       'the exported files do not hold them.')
+            message = 'The file contains no spectra.'
         elif not Path(day['path']).is_file():
-            message = f'The instrument database is no longer at {day["path"]}.'
+            message = f'Plasmatti cannot find the file {Path(day["path"]).name} any more.'
         else:
             try:
                 self.spectra = widgets.run_task(self, 'Reading the spectra', lambda: spectra.instrument_spectra(day['path'], day['key']))
             except Exception as exc:
-                message = f'The spectra could not be read: {exc}'
+                message = f'The spectra cannot be read. {exc}'
         for widget in (self.spec_channel, self.spec_list, self.spec_blank, self.spec_std, self.spec_reset, self.spec_found):
             widget.setEnabled(bool(self.spectra))
         for widget in (self.spec_apply, self.spec_undo, self.spec_state):
             widget.setVisible(bool(self.spectra))
         self.spec_list.setVisible(bool(self.spectra))
         if not self.spectra:
-            self.spec_plot.set_plot('', '', '', [], message or 'No spectra in the instrument database for this day.')
+            self.spec_plot.set_plot('', '', '', [], message or 'The file contains no spectra for this session.')
             self.spec_plot.set_window([], [], None)
             self.spec_text.setText(message)
             return
@@ -2303,7 +2073,7 @@ class AdvancedToolsDialog(QDialog):
         self.spec_channel.blockSignals(True)
         self.spec_channel.clear()
         for c in channels:
-            self.spec_channel.addItem(c + ('   (chosen)' if c == chosen else ''), c)
+            self.spec_channel.addItem(c + ('   (used)' if c == chosen else ''), c)
         if chosen in channels:
             self.spec_channel.setCurrentIndex(channels.index(chosen))
         self.spec_channel.blockSignals(False)
@@ -2320,7 +2090,7 @@ class AdvancedToolsDialog(QDialog):
                 if own and own['exact']:
                     return dict(own['window']), 0.0, True
                 return spectra.closest_window(grid) + (False,)
-            self.start_windows[channel] = widgets.run_task(self, 'Finding the instrument\'s window', find)
+            self.start_windows[channel] = widgets.run_task(self, 'Reading the spectra', find)
         applied = ((self.project.extra_fields or {}).get(spectra.SPECTRAL_KEY) or {}).get(channel)
         if channel not in self.windows and applied:
             self.windows[channel] = dict(applied['window'])
@@ -2341,7 +2111,7 @@ class AdvancedToolsDialog(QDialog):
             calibration = [sp for sp in firsts.values() if sp['type'] not in (0, None)]
             run = [sp for sp in firsts.values() if sp['type'] in (0, None)]
             tint = QColor('#EAF2FF')
-            for title, group, is_cal in (('Instrument calibration', calibration, True), ('Measurements of the run', run, False)):
+            for title, group, is_cal in (('Calibration', calibration, True), ('This session', run, False)):
                 if not group:
                     continue
                 head = QListWidgetItem(title)
@@ -2350,8 +2120,6 @@ class AdvancedToolsDialog(QDialog):
                 head.setFont(font)
                 head.setFlags(Qt.NoItemFlags)
                 head.setForeground(QColor('#0F172A'))
-                head.setToolTip('The solutions the instrument calibrated with, measured before the run.' if is_cal else
-                                'The blanks, standards and samples of the run, in measurement order.')
                 self.spec_list.addItem(head)
                 self.spec_rows.append(None)
                 for sp in group:
@@ -2360,8 +2128,6 @@ class AdvancedToolsDialog(QDialog):
                                            (f'   ({kind.lower()})' if kind else ''))
                     if is_cal:
                         item.setBackground(tint)
-                        item.setToolTip('A calibration solution of the instrument: its peak is worked out with the same '
-                                        'window as every other solution of this wavelength.')
                     self.spec_list.addItem(item)
                     self.spec_rows.append(sp['measurement'])
         self.spec_list.blockSignals(False)
@@ -2376,7 +2142,7 @@ class AdvancedToolsDialog(QDialog):
             self.window_for(self.spec_channel.currentData())
         self.spec_list.setCurrentRow(row)
         if row < 0:
-            self.spec_plot.set_plot('', '', '', [], 'No spectra for this element on this day.')
+            self.spec_plot.set_plot('', '', '', [], 'The file contains no spectra for this element.')
             self.spec_plot.set_window([], [], None)
             self.spec_text.setText('')
 
@@ -2392,9 +2158,9 @@ class AdvancedToolsDialog(QDialog):
         blues = ['#1D4ED8', '#2563EB', '#3B82F6', '#60A5FA', '#93C5FD']
         name = mine[0]['name'] if mine else ''
         def pts(sp, label):
-            return [(x, y, f'{label}: {x:.4f} nm, intensity {y:.6g}') for x, y in zip(xs, sp['values'])]
-        series = [{'label': f'{name}, replicates' if k == 0 else '', 'points': pts(sp, f'{name}, replicate {sp["replicate"]}'),
-                   'colour': blues[k % len(blues)], 'line': True} for k, sp in enumerate(mine)]
+            return [(x, y, f'{label}: {x:.4f} nm, intensity {y:,.0f}') for x, y in zip(xs, sp['values'])]
+        series = [{'label': name if k == 0 else '', 'points': pts(sp, f'{name}, replicate {sp["replicate"]}'),
+                   'color': blues[k % len(blues)], 'line': True} for k, sp in enumerate(mine)]
         roles = {a.sequence: a.role for a in self.project.assignments.values()} if self.project.assignments else {}
         if self.spec_blank.isChecked():
             blanks = [sp for sp in grid['spectra'] if roles.get(sp['measurement']) in ('Sample blank', 'Both blanks')
@@ -2402,7 +2168,7 @@ class AdvancedToolsDialog(QDialog):
             if blanks:
                 near = min({sp['measurement'] for sp in blanks}, key=lambda m: abs(m - measurement))
                 sp = next(sp for sp in blanks if sp['measurement'] == near)
-                series.append({'label': f'{sp["name"]} (sample blank, measurement {near})', 'colour': PLOT_GREY,
+                series.append({'label': f'{sp["name"]} (sample blank)', 'color': PLOT_GRAY,
                                'line': 'dash', 'points': pts(sp, sp['name'])})
         if self.spec_std.isChecked():
             stds = [x for x in grid.get('standards', []) if x['used'] and x['conc'] is not None]
@@ -2410,16 +2176,15 @@ class AdvancedToolsDialog(QDialog):
                 top = max(stds, key=lambda x: x['conc'])
                 sp = next((sp for sp in grid['spectra'] if sp['mean'] == top['mean'] and sp['measurement'] != measurement), None)
                 if sp:
-                    series.append({'label': f'{sp["name"]} (calibration standard)', 'colour': PLOT_ORANGE,
+                    series.append({'label': f'{sp["name"]} (calibration standard)', 'color': PLOT_ORANGE,
                                    'line': 'dash', 'points': pts(sp, sp['name'])})
         nominal = grid.get('nominal')
         if nominal is not None:
             ys = [p[1] for s_ in series for p in s_['points']]
-            series.append({'label': f'{nominal:g} nm', 'colour': PLOT_GREEN, 'line': 'dot',
+            series.append({'label': f'{nominal:g} nm', 'color': PLOT_GREEN, 'line': 'dot',
                            'points': [(nominal, min(ys), ''), (nominal, max(ys), '')]})
         view = self.spec_plot._view if keep_view else None
-        shown = mine[0].get('shown', measurement) if mine else measurement
-        self.spec_plot.set_plot(f'{channel}: measurement {shown}, {name}' + ('   (made-up demo data)' if self.project.demo else ''),
+        self.spec_plot.set_plot(f'{name}, {channel}' + ('   (invented data)' if self.project.demo else ''),
                                 'Wavelength (nm)', 'Intensity', series)
         self.spec_plot._view = view
         curve = [sum(sp['values'][i] for sp in mine) / len(mine) for i in range(grid['points'])] if mine else []
@@ -2456,8 +2221,7 @@ class AdvancedToolsDialog(QDialog):
         grid, channel = self.spectra_grid(), self.spec_channel.currentData()
         found = spectra.found_window(grid) if grid else None
         if not found:
-            widgets.ui.info(self, 'Peak area', 'No clear peak was found in the standards\' spectra near the line, so the window '
-                    'was not moved.')
+            widgets.ui.info(self, 'Find the peak automatically', 'No clear peak was found, so the points were not moved.')
             return
         self.windows[channel] = found
         self.show_spectrum(keep_view=True)
@@ -2478,45 +2242,28 @@ class AdvancedToolsDialog(QDialog):
             self.spec_text.setText('No window could be placed on this wavelength.' if grid else '')
             return
         measurement = self.spec_rows[row]
-        nm = lambda i: grid['start'] + i * grid['step']
         mine = [sp for sp in grid['spectra'] if sp['measurement'] == measurement]
-        text = (f'Window: peak area {nm(win["start"]):.4f} to {nm(win["end"]):.4f} nm ({win["end"] - win["start"] + 1:g} points), '
-                f'BGC at {nm(win["left"]):.4f} and {nm(win["right"]):.4f} nm. ')
+
+        def number(x):
+            return f'{x:,.0f}' if abs(x) >= 1000 else f'{x:.4g}'
+        text = ''
         nets = [spectra.window_net(sp['values'], win) for sp in mine]
         inst = [sp['net'] for sp in mine if sp['net'] is not None]
         if nets:
-            n_mean = sum(nets) / len(nets)
-            text += f'This measurement: net intensity {n_mean:.6g}'
-            if inst:
-                i_mean = sum(inst) / len(inst)
-                text += f' (instrument {i_mean:.6g}' + (f', {100 * (n_mean - i_mean) / abs(i_mean):+.2f} %)' if i_mean else ')')
-            lines, conc = spectra.window_concentrations(grid, win)
-            c = conc.get(measurement)
-            ic = mine[0]['instrument_conc'] if mine else None
+            text = f'Peak intensity {number(sum(nets) / len(nets))}' + (f' (instrument {number(sum(inst) / len(inst))})' if inst else '') + '. '
+            c = spectra.window_concentrations(grid, win)[1].get(measurement)
+            ic = mine[0]['instrument_conc']
             if c is not None:
-                text += f'; concentration {c:.6g} mg/L' + (f' (instrument {ic:.6g}' + (f', {100 * (c - ic) / abs(ic):+.2f} %)'
-                                                                                     if ic else ')') if ic is not None else '')
-                text += ' in the measured solution, before Plasmatti\'s blank and standard correction'
-            text += '. '
+                text += (f'Concentration {c:.4g} mg/L' + (f' (instrument {ic:.4g} mg/L)' if ic is not None else '')
+                         + ', before the correction with the blanks and standards. ')
         start = self.start_windows.get(channel) or (None, None, False)
-        if start[2]:
-            own = start[0]
-            if win == own:
-                text += ('This is the instrument\'s own window, worked out from the numbers the instrument stored (it gives '
-                         'the instrument\'s net intensities to the last digit). ')
-            else:
-                text += (f'The instrument\'s own window: peak area {nm(own["start"]):.4f} to {nm(own["end"]):.4f} nm (3 points), '
-                         f'BGC at {nm(own["left"]):.4f} and {nm(own["right"]):.4f} nm; the faint marks show where its '
-                         'points are. ')
-        elif start[1] is not None:
-            text += (f'On this wavelength the instrument\'s background works differently, so its window cannot be drawn '
-                     f'exactly: the window shown is the closest one (median difference {100 * start[1]:.2f} %). ')
-        text += ('The window belongs to the wavelength: it is the same for every solution of this wavelength, '
-                 'standards included. Drag an edge of the peak area or a BGC point along the curve.')
+        if not start[2] and start[1] is not None:
+            text += (f'The points of the instrument are not known exactly at this wavelength. These points give almost the same values '
+                     f'(difference {100 * start[1]:.2f} %). ')
         if identification.made_up_spectra(self.project):
-            text = ('Demo: these spectra are made up from the demo\'s numbers' +
-                    (f'; on {spectra.DEMO_INTERFERED_CHANNEL} a neighbouring line sits 0.048 nm from the line, to show what '
-                     'moving the window does' if channel == spectra.DEMO_INTERFERED_CHANNEL else '') + '. ' + text)
+            text += 'The spectra of the demo are invented.'
+            if channel == spectra.DEMO_INTERFERED_CHANNEL:
+                text += ' Here, copper has a peak next to this wavelength, and one background point is close to it.'
         self.spec_text.setText(text)
         self.show_apply_state()
 
@@ -2527,13 +2274,12 @@ class AdvancedToolsDialog(QDialog):
         same = bool(applied) and applied['window'] == win
         if applied:
             try:
-                when = _dt.datetime.fromisoformat(applied['time']).astimezone().strftime('%d.%m.%Y %H:%M')
+                when = _dt.datetime.fromisoformat(applied['time']).astimezone().strftime('%d %b %Y, %H:%M')
             except (ValueError, TypeError):
                 when = str(applied.get('time', ''))[:16]
-            text = (f'Applied ({when}): the results of {channel} use the window '
-                    f'{applied["window_nm"]}.' + ('' if same else ' The window shown is different: click Apply to use it.'))
+            text = f'The results use the points that you chose ({when}).' + ('' if same else ' You moved the points again.')
         else:
-            text = f'The results of {channel} use the instrument\'s values.'
+            text = 'The results use the values of the instrument.'
         self.spec_state.setText(text)
         self.spec_apply.setEnabled(bool(win) and self.adopt is not None and not same)
         self.spec_undo.setEnabled(bool(applied) and self.adopt is not None)
@@ -2556,11 +2302,8 @@ class AdvancedToolsDialog(QDialog):
         win = self.windows.get(channel)
         if not grid or not win or self.adopt is None:
             return
-        if not widgets.ui.ask(self, 'Apply to this wavelength',
-                      f'Work out every measurement of {channel} again with this window?\n\nThe calibration line is refitted on '
-                      'the instrument\'s calibration standards with the same window, and the new concentrations replace the '
-                      'instrument\'s values of this wavelength in the results. The instrument database is not changed. The '
-                      'outputs record the window and the line, and "Back to the instrument\'s values" undoes it.'):
+        if not widgets.ui.ask(self, 'Use for all samples', f'Do you want to use these points for all solutions at {channel}?\n\nPlasmatti '
+                              'calculates them again, also the calibration and the standards. Your file is not changed, and you can undo it.'):
             return
         done = {}
 
@@ -2569,14 +2312,14 @@ class AdvancedToolsDialog(QDialog):
         try:
             after = self.adopt(change)
         except Exception as exc:
-            widgets.ui.warn(self, 'Not applied', exc)
+            widgets.ui.warn(self, 'The points cannot be used', exc)
             return
         self.refresh_after_change(*after)
         record = done['record']
         kept = record['kept_instrument_values']
-        widgets.ui.info(self, 'Applied', f'{len(record["original"])} measurement(s) of {channel} were worked out again.' +
-                (f' Measurement(s) {", ".join(map(str, kept))} have no value to work out (instrument error or not measured).'
-                 if kept else ''))
+        n = len(record['original'])
+        widgets.ui.info(self, 'Use for all samples', f'{n} measurement{" was" if n == 1 else "s were"} calculated again at {channel}.' +
+                        (f' Measurement{"" if len(kept) == 1 else "s"} {", ".join(map(str, kept))} could not be calculated.' if kept else ''))
 
     def undo_window(self):
         channel = self.spec_channel.currentData()
@@ -2585,7 +2328,7 @@ class AdvancedToolsDialog(QDialog):
         try:
             after = self.adopt(lambda project: spectra.undo_spectral_window(project, channel))
         except Exception as exc:
-            widgets.ui.warn(self, 'Not undone', exc)
+            widgets.ui.warn(self, 'Undo is not possible', exc)
             return
         self.windows.pop(channel, None)
         self.refresh_after_change(*after)
@@ -2598,21 +2341,21 @@ class AdvancedToolsDialog(QDialog):
         for i, x in enumerate(r.raw_replicates, 1):
             (removed if i in r.rejected_indices else kept).append((i, x, f'Replicate {i}: {x:.6g} mg/L' +
                                                                    (' (removed)' if i in r.rejected_indices else '')))
-        series = [{'label': 'kept', 'points': kept, 'colour': PLOT_BLUE, 'marker': 'o'},
-                  {'label': 'removed by the replicate rule', 'points': removed, 'colour': PLOT_RED, 'marker': 'x'}]
+        series = [{'label': 'used', 'points': kept, 'color': PLOT_BLUE, 'marker': 'o'},
+                  {'label': 'removed', 'points': removed, 'color': PLOT_RED, 'marker': 'x'}]
         vals = [x for _, x, _ in kept]
         n = len(r.raw_replicates)
         if vals:
             m = sum(vals) / len(vals)
-            series.append({'label': 'mean of the kept replicates', 'colour': PLOT_GREY, 'line': 'dash',
+            series.append({'label': 'mean', 'color': PLOT_GRAY, 'line': 'dash',
                            'points': [(0.6, m, ''), (n + 0.4, m, f'Mean {m:.6g} mg/L')]})
-        title = f'{r.report_name or r.sample_id}: {r.channel}'
-        self.rep_plot.set_plot(title, 'Replicate', 'Instrument reading (mg/L)', series,
-                               'No replicate values for this result (summary only or an instrument error).')
-        text = (f'%RSD of all replicates {r.rsd_initial:.3g} %, of the replicates used {r.rsd_final:.3g} %. '
-                if math.isfinite(r.rsd_initial) and math.isfinite(r.rsd_final) else '')
-        text += (f'Removed: replicate {", ".join(map(str, r.rejected_indices))}. ' if r.rejected_indices else 'No replicate removed. ')
-        text += f'Result: {r.reported} {r.units}.'
+        self.rep_plot.set_plot(f'{r.report_name or r.sample_id}, {r.channel}', 'Replicate', 'Measured concentration (mg/L)', series,
+                               'The file contains no replicates for this result.', whole_x=True)
+        text = f'The scatter (RSD) is {r.rsd_final:.2f} %. ' if math.isfinite(r.rsd_final) else ''
+        ids = r.rejected_indices
+        text += (f'Replicate{"" if len(ids) == 1 else "s"} {wording.names(ids)} {"was" if len(ids) == 1 else "were"} removed. ' if ids else
+                 'No replicate was removed. ')
+        text += f'The result is {r.reported} {r.units}.' if r.category != 'blocked' else 'The result was not calculated.'
         self.rep_text.setText(text)
 
     def show_correction(self):
@@ -2620,16 +2363,15 @@ class AdvancedToolsDialog(QDialog):
         chosen = el.get('chosen') or ''
         stds = el.get('standards', [])
         series = []
-        for when, colour, marker in (('before', PLOT_BLUE, 's'), ('after', PLOT_ORANGE, 's')):
-            pts = sorted((s['S'], s['level'], f'{s["level"]:g} mg/L standard {when} the samples, measurement {s["seq"]} '
-                          f'"{s["name"]}": reading minus standard blank = {s["S"]:.6g} mg/L ({s["pct"]:+.1f} % of nominal)')
+        for when, color, marker in (('before', PLOT_BLUE, 's'), ('after', PLOT_RED, 's')):
+            pts = sorted((s['S'], s['level'], f'{s["level"]:g} mg/L standard {when} the samples: {s["S"]:.4g} mg/L measured')
                          for s in stds if s['when'] == when and s['S'] is not None)
-            series.append({'label': f'standards {when} the samples', 'points': pts, 'colour': colour,
+            series.append({'label': f'standards {when} the samples', 'points': [(0.0, 0.0, '')] + pts if pts else [], 'color': color,
                            'marker': marker, 'line': True})
         top = max([s['level'] for s in stds] + [s['S'] for s in stds if s['S'] is not None] + [0])
         if top:
-            series.append({'label': 'reading = concentration', 'points': [(0, 0, ''), (top, top, '')],
-                           'colour': PLOT_GREY, 'line': 'dot', 'marker': None})
+            series.append({'label': 'no correction', 'points': [(0, 0, ''), (top, top, '')],
+                           'color': PLOT_GRAY, 'line': 'dot', 'marker': None})
         samples = []
         for r, _, _ in el.get('results', []):
             if r.corrected_mean_mg_l is None or r.blank is None:
@@ -2640,41 +2382,57 @@ class AdvancedToolsDialog(QDialog):
             if raw is None or not math.isfinite(raw):
                 continue
             samples.append((raw - r.blank, r.corrected_mean_mg_l,
-                            f'{r.report_name or r.sample_id} (measurement {r.sequence}): reading minus sample blank '
-                            f'{raw - r.blank:.6g} mg/L, corrected {r.corrected_mean_mg_l:.6g} mg/L in the measured solution'))
-        series.append({'label': 'samples (corrected)', 'points': samples, 'colour': PLOT_GREEN, 'marker': 'o'})
-        self.cor_plot.set_plot(f'{el.get("element", "")}: {chosen}' if chosen else '', 'Reading minus blank (mg/L)',
-                               'Concentration (mg/L)', series, 'No standards for this element.')
-        self.cor_text.setText(
-            'Each standard is drawn at its reading minus its standard blank (across) and its nominal concentration '
-            '(up). Plasmatti corrects every sample with the standards before and after the samples, weighted by '
-            'where the sample was measured between them, so the samples lie between the two lines. Dotted: no '
-            'correction (reading = concentration).' + ('' if stds else ' No standard pair was found for this element.'))
+                            f'{r.report_name or r.sample_id}: {raw - r.blank:.4g} mg/L measured, {r.corrected_mean_mg_l:.4g} mg/L corrected'))
+        series.append({'label': 'samples', 'points': samples, 'color': PLOT_GREEN, 'marker': 'o'})
+        self.cor_plot.set_plot(chosen, 'Measured minus blank (mg/L)', 'Concentration (mg/L)', series, 'There are no standards for this element.')
+        sides = {s['when'] for s in stds if s['S'] is not None}
+        rule = self.project.settings.correction_model
+        if not sides:
+            text = ''
+        elif sides == {'before', 'after'}:
+            text = ('The blue line shows the standards before the samples, and the red line shows them after the samples. If the two lines are '
+                    'far apart, the instrument changed a lot during the run. ')
+            text += 'Each sample lies between the two lines.' if rule == 'two_point' else ''
+        else:
+            text = 'The line shows the standards. ' + ('Each sample lies on this line.' if rule == 'two_point' else '')
+        if sides and rule == 'instrument':
+            text += 'You chose "No correction", so the samples lie on the dotted line.'
+        elif sides and rule in ('single_standard', 'candidates'):
+            text += 'You chose "One standard", so a sample can lie beside the lines.'
+        self.cor_text.setText(text)
 
     def show_drift(self):
         el = self.element()
         stds = el.get('standards', [])
         series = []
         for i, level in enumerate(sorted({s['level'] for s in stds})):
-            pts = sorted((s['seq'], s['pct'], f'{level:g} mg/L standard, measurement {s["seq"]}: {s["pct"]:+.2f} % of nominal')
+            pts = sorted((s['seq'], s['pct'], f'{level:g} mg/L standard, measurement {s["seq"]}: {s["pct"]:+.1f} %')
                          for s in stds if s['level'] == level)
             series.append({'label': f'{level:g} mg/L standard', 'points': pts, 'line': True, 'marker': 's',
-                           'colour': PLOT_LEVEL_COLOURS[i % len(PLOT_LEVEL_COLOURS)]})
+                           'color': PLOT_LEVEL_COLORS[i % len(PLOT_LEVEL_COLORS)]})
+        blanks = [(s, b, f'Sample blank, measurement {s}: {b:.4g} mg/L') for s, b in el.get('blanks', []) if b is not None]
         seqs = [r.sequence for r, _, _ in el.get('results', [])]
+        xs = [s['seq'] for s in stds] + seqs + [s for s, _, _ in blanks]
+        whole = (min(xs), max(xs)) if xs else None              # both plots show the same measurements
         if stds:
-            xs = [s['seq'] for s in stds] + seqs
-            series.append({'label': '', 'points': [(min(xs), 0.0, ''), (max(xs), 0.0, '')], 'colour': PLOT_GREY,
+            series.append({'label': '', 'points': [(whole[0], 0.0, ''), (whole[1], 0.0, '')], 'color': PLOT_GRAY,
                            'line': 'dot'})
         if seqs:
-            series.append({'label': 'samples (where they were measured)', 'colour': PLOT_GREEN, 'marker': 'o', 'filled': False,
+            series.append({'label': 'samples (only their place in the run)', 'color': PLOT_GREEN, 'marker': 'o', 'filled': False,
                            'points': [(r.sequence, 0.0, f'{r.report_name or r.sample_id}, measurement {r.sequence}')
                                       for r, _, _ in el.get('results', [])]})
-        self.drift_plot.set_plot('Standards through the run (reading minus standard blank, % away from nominal)',
-                                 'Measurement number', '% away from nominal', series, 'No standards for this element.')
-        blanks = [(s, b, f'Sample blank, measurement {s}: {b:.6g} mg/L') for s, b in el.get('blanks', []) if b is not None]
-        self.blank_plot.set_plot('Sample blanks through the run (instrument reading)', 'Measurement number',
-                                 'Reading (mg/L)', [{'label': 'sample blanks', 'points': blanks, 'colour': PLOT_BLUE,
-                                                     'marker': 'o', 'line': True}], 'No sample blank for this element.')
+        self.drift_plot.set_plot('Standards', 'Measurement', 'Difference from the known value (%)', series,
+                                 'There are no standards for this element.', x_range=whole, whole_x=True)
+        self.blank_plot.set_plot('Sample blanks', 'Measurement', 'Measured (mg/L)',
+                                 [{'label': '', 'points': blanks, 'color': PLOT_BLUE, 'marker': 'o', 'line': True}],
+                                 'There is no sample blank for this element.', x_range=whole, y_zero=True, whole_x=True)
+        text = ('0 % means that a standard was measured correctly. If a line goes up or down, the instrument changed during the run. '
+                if stds else '')
+        if stds:
+            text += ('You chose "No correction", so this change is not corrected.' if self.project.settings.correction_model == 'instrument' else
+                     'Plasmatti corrects this change.' if {s['when'] for s in stds} == {'before', 'after'} else
+                     'The standards were measured only on one side of the samples, so Plasmatti cannot correct this change.')
+        self.drift_text.setText(text)
 
     def load_calibration(self):
         if self.curves is not None:
@@ -2685,39 +2443,38 @@ class AdvancedToolsDialog(QDialog):
         if identification.made_up_spectra(self.project):
             self.curves = self.demo_data()[0]
         elif not day.get('path'):
-            self.cal_text.setText('The instrument\'s calibration is shown only for a session opened from the instrument '
-                                  'database (results.mdb): the exported files do not hold it.')
+            self.cal_text.setText('The file does not contain the calibration of the instrument.')
         elif not Path(day['path']).is_file():
-            self.cal_text.setText(f'The instrument database is no longer at {day["path"]}.')
+            self.cal_text.setText(f'Plasmatti cannot find the file {Path(day["path"]).name} any more.')
         else:
             try:
-                self.curves = widgets.run_task(self, 'Reading the instrument calibration',
+                self.curves = widgets.run_task(self, 'Reading the calibration',
                                          lambda: spectra.instrument_calibration(day['path'], day['key']))
             except Exception as exc:
-                self.cal_text.setText(f'The calibration could not be read: {exc}')
+                self.cal_text.setText(f'The calibration cannot be read. {exc}')
         self.fill_curves()
 
     def fill_curves(self):
         el = self.element()
         chosen = el.get('chosen')
         self.cal_rows = [c for c in self.curves or [] if core.split_channel(c['channel'])[0] == el.get('element')]
+        twice = Counter(c['channel'] for c in self.cal_rows)
         self.cal_list.blockSignals(True)
         self.cal_list.clear()
         for c in self.cal_rows:
-            r = f'r = {c["r"]:.5f}' if c['r'] is not None else 'no r'
-            when = c['time'].strftime('%H:%M') if c['time'] else ''
+            r = f'   r = {c["r"]:.5f}' if c['r'] is not None else ''
+            when = c['time'].strftime('   %H:%M') if c['time'] and twice[c['channel']] > 1 else ''
             ck = spectra.calibration_check(c)
-            mark = '   (no line)' if ck['no_line'] else ('   (look at this)' if ck['flags'] else '')
-            self.cal_list.addItem(f'{c["channel"]}   {r}   {when}' + ('   (chosen)' if c['channel'] == chosen else '') + mark)
+            mark = '   (no line)' if ck['no_line'] else ('   (check)' if ck['flags'] else '')
+            self.cal_list.addItem(f'{c["channel"]}{r}{when}' + ('   (used)' if c['channel'] == chosen else '') + mark)
         self.cal_list.blockSignals(False)
         if self.cal_rows:
             pick = next((i for i, c in enumerate(self.cal_rows) if c['channel'] == chosen), 0)
             self.cal_list.setCurrentRow(pick)
             self.show_curve(pick)
         else:
-            day = (self.project.source_comparison or {}).get('instrument_session') or {}
-            self.cal_plot.set_plot('', '', '', [], 'No instrument calibration for this element.' if day.get('path')
-                                   else 'Open the session from the instrument database to see the instrument\'s calibration.')
+            self.cal_plot.set_plot('', '', '', [], 'The file contains no calibration for this element.')
+            self.cal_table.setRowCount(0)
 
     def show_curve(self, row):
         if not 0 <= row < len(getattr(self, 'cal_rows', [])):
@@ -2731,99 +2488,83 @@ class AdvancedToolsDialog(QDialog):
                                           and p['intensity'] is not None], check['rows']) if r['flags']}
         def tip(p, extra=''):
             return (f'{p["conc"]:g} mg/L' + (' (calibration blank)' if p['blank'] else '') +
-                    f': intensity {p["intensity"]:.6g}' + extra)
+                    f': intensity {p["intensity"]:,.0f}' + extra)
         used = [(p['conc'], p['intensity'], tip(p)) for p in c['points'] if p['used'] and id(p) in on_line and id(p) not in flagged]
         marked = [(p['conc'], p['intensity'], tip(p, ' (see the table)')) for p in c['points'] if id(p) in flagged]
-        off = [(p['conc'], p['intensity'], tip(p, ' (not part of the instrument\'s line)')) for p in c['points']
+        off = [(p['conc'], p['intensity'], tip(p, ' (not used for the line)')) for p in c['points']
                if p['used'] and id(p) not in on_line and id(p) not in flagged]
         unused = [(p['conc'], p['intensity'], tip(p, ' (not used by the instrument)')) for p in c['points'] if not p['used']]
         if check['no_line']:
-            used, off = [(p['conc'], p['intensity'], tip(p, ' (the instrument stored no line)')) for p in c['points'] if p['used']], []
-        series = [{'label': 'standards' if check['no_line'] else 'standards on the line', 'points': used,
-                   'colour': PLOT_RED if check['no_line'] else PLOT_BLUE, 'marker': 'o'},
-                  {'label': 'standards to look at (table)', 'points': marked, 'colour': PLOT_ORANGE, 'marker': 'o'},
-                  {'label': 'calibration blank, not part of the line', 'points': off, 'colour': PLOT_GREY, 'marker': 'o', 'filled': False},
-                  {'label': 'standards not used', 'points': unused, 'colour': PLOT_RED, 'marker': 'x'}]
+            used, off = [(p['conc'], p['intensity'], tip(p, ' (no line)')) for p in c['points'] if p['used']], []
+        series = [{'label': 'calibration standards', 'points': used,
+                   'color': PLOT_RED if check['no_line'] else PLOT_BLUE, 'marker': 'o'},
+                  {'label': 'more than 10 % wrong', 'points': marked, 'color': PLOT_ORANGE, 'marker': 'o'},
+                  {'label': 'not used for the line', 'points': off, 'color': PLOT_GRAY, 'marker': 'o', 'filled': False},
+                  {'label': 'not used by the instrument', 'points': unused, 'color': PLOT_RED, 'marker': 'x'}]
         xs = [p['conc'] for p in c['points']]
         # without a line the instrument gives every sample 0 mg/L, so the samples are not drawn
-        samples = (c.get('samples') or []) if self.cal_samples.isChecked() and not check['no_line'] else []
+        roles = {a.sequence: a.role for a in self.project.assignments.values()}
+        mine = [s_ for s_ in c.get('samples') or [] if roles.get(s_['measurement']) == 'Sample']      # no blanks and standards
+        samples = mine if self.cal_samples.isChecked() and not check['no_line'] else []
         chosen_seq = None
         if getattr(self, 'rep_rows', None) and 0 <= self.rep_list.currentRow() < len(self.rep_rows):
             chosen_seq = self.rep_rows[self.rep_list.currentRow()].sequence
         if c['linear'] and xs and c['slope']:
             top = max(xs)
-            series.append({'label': 'instrument line', 'colour': PLOT_GREY, 'line': 'dash',
+            series.append({'label': 'calibration line', 'color': PLOT_GRAY, 'line': 'dash',
                            'points': [(x, c['intercept'] + c['slope'] * x, '') for x in (min(xs + [0]), top)]})
             far = max([s_['conc'] for s_ in samples] + [top])
             if far > top:
-                series.append({'label': 'line beyond the highest standard', 'colour': PLOT_GREY, 'line': 'dot',
+                series.append({'label': 'above the highest standard', 'color': PLOT_GRAY, 'line': 'dot',
                                'points': [(top, c['intercept'] + c['slope'] * top, ''), (far, c['intercept'] + c['slope'] * far, '')]})
         top_std = max(xs) if xs else None
         def stip(s_):
-            return (f'Measurement {s_["measurement"]}, {s_["name"]}: {s_["conc"]:.6g} mg/L, intensity {s_["intensity"]:.6g}' +
+            return (f'{s_["name"]}: {s_["conc"]:.4g} mg/L, intensity {s_["intensity"]:,.0f}' +
                     (' (above the highest standard)' if top_std is not None and s_['conc'] > top_std else ''))
-        series.append({'label': 'samples of this day', 'colour': PLOT_GREEN, 'marker': 'd', 'filled': False,
+        series.append({'label': 'samples', 'color': PLOT_GREEN, 'marker': 'd', 'filled': False,
                        'points': [(s_['conc'], s_['intensity'], stip(s_)) for s_ in samples if s_['measurement'] != chosen_seq]})
-        series.append({'label': 'the selected sample', 'colour': PLOT_GREEN, 'marker': 'd',
+        series.append({'label': 'selected sample', 'color': PLOT_GREEN, 'marker': 'd',
                        'points': [(s_['conc'], s_['intensity'], stip(s_)) for s_ in samples if s_['measurement'] == chosen_seq]})
-        self.cal_plot.set_plot(c['channel'] + ('   (made-up demo data)' if self.project.demo else ''),
-                               'Concentration (mg/L)', 'Corrected intensity', series)
-        # the check of every standard, then the standards the instrument left out
-        left = c.get('left_out') or []
-        self.cal_table.setRowCount(len(check['rows']) + len(left))
-        for i, x in enumerate(left, len(check['rows'])):
-            cells = [x['name'], '', '', '', '', '', f'left out by the instrument: {x["message"]} (measurement {x["measurement"]})']
+        self.cal_plot.set_plot(c['channel'] + ('   (invented data)' if self.project.demo else ''),
+                               'Concentration (mg/L)', 'Intensity', series)
+        left = c.get('left_out') or []                      # the standards that the instrument did not use
+        rows = []
+        for r in check['rows']:
+            remark = '. '.join(r['flags']) or ('Not used for the line' if not check['no_line'] and not r.get('on_line', True) else '')
+            rows.append(([f'{r["conc"]:g}', f'{r["intensity"]:,.0f}' if abs(r['intensity']) >= 100 else f'{r["intensity"]:.4g}',
+                          '' if r['back'] is None else f'{r["back"]:.4g}', '' if r['recovery'] is None else f'{r["recovery"]:.1f}', remark],
+                         bool(r['flags'])))
+        rows += [([x['name'], '', '', '', f'Not used by the instrument. {x["message"]}'], True) for x in left]
+        self.cal_table.setRowCount(len(rows))
+        for i, (cells, marked_) in enumerate(rows):
             for k, text in enumerate(cells):
                 item = QTableWidgetItem(text)
                 item.setToolTip(text)
-                item.setBackground(QColor('#FFF1E0'))
-                self.cal_table.setItem(i, k, item)
-        for i, r in enumerate(check['rows']):
-            cells = [f'{r["conc"]:g}', f'{r["intensity"]:.6g}', '' if r['back'] is None else f'{r["back"]:.4g}',
-                     '' if r['recovery'] is None else f'{r["recovery"]:.1f}',
-                     '' if r['residual'] is None else f'{r["residual"]:.4g}',
-                     '' if r['influence'] is None else f'{r["influence"]:.1f}',
-                     '; '.join(r['flags']) or ('' if check['no_line'] else
-                                               'not part of the instrument\'s line' if not r.get('on_line', True) else '')]
-            for k, text in enumerate(cells):
-                item = QTableWidgetItem(text)
-                item.setToolTip(text)
-                if r['flags']:
+                if marked_:
                     item.setBackground(QColor('#FFF1E0'))
                 self.cal_table.setItem(i, k, item)
         self.cal_table.resizeColumnsToContents()
-        text = (f'Calibrated at {c["time"]:%d.%m.%Y %H:%M}. ' if c['time'] else '')
         if check['no_line']:
-            text += ('No usable calibration on this wavelength: ' + check['flags'][0] + '. Plasmatti gives no result '
-                     'from it: it uses another wavelength of the element, or marks the results BLOCKED when no '
-                     'wavelength works. Look at the spectra of the calibration standards (tab Spectra) for the reason, '
-                     'for example a peak window beside the element\'s peak.')
+            text = ['The instrument has no calibration line at this wavelength.'] + check['flags'] + ['Plasmatti does not use this wavelength.']
         elif c['linear'] and c['slope']:
-            text += (f'Line stored by the instrument: intensity = {c["intercept"]:.6g} + {c["slope"]:.6g} x concentration'
-                     + (f', correlation coefficient r = {c["r"]:.6f}.' if c['r'] is not None else '.'))
+            text = ['The instrument calculated all concentrations with this line.']
+            if c['r'] is not None:
+                text.append(f'Its correlation coefficient (r) is {c["r"]:.5f}.')
+            text += check['flags']
+            if check['few']:
+                text.append(f'The line has only {check["few"]} standard{"" if check["few"] == 1 else "s"} above zero, so check it carefully.')
         else:
-            text += 'The instrument stored another kind of curve; only its standards are drawn.'
-        if check['no_line']:
-            rest = check['flags'][1:]
-            if rest:
-                text += ' Also: ' + '; '.join(rest) + '.'
-        elif check['flags']:
-            text += ' Check: ' + '; '.join(check['flags']) + '.'
-        elif check['rows']:
-            text += ' Check: every standard reads back within 10 % and none moves the line by more than 10 % of the range.'
-        if left and xs:
-            text += (f' Because of this the instrument\'s line only reaches {max(xs):g} mg/L, the highest standard it '
-                     'could use.')
+            text = ['The instrument used a curve that is not a straight line. Only its standards are shown.'] + check['flags']
+        above = [s_ for s_ in mine if top_std is not None and s_['conc'] > top_std]
+        if above and not check['no_line']:
+            text.append(f'{len(above)} sample{" is" if len(above) == 1 else "s are"} above the highest standard ({top_std:g} mg/L).')
         if c.get('messages'):
-            text += ' The instrument noted: ' + ' '.join(m if m.endswith('.') else m + '.' for m in c['messages'])
-        above = [s_ for s_ in (c.get('samples') or []) if top_std is not None and s_['conc'] > top_std]
-        if above:
-            text += f' {len(above)} sample measurement(s) of this day are above the highest standard ({top_std:g} mg/L).'
-        text += (' The instrument\'s concentrations come from this line; Plasmatti then corrects them with the '
-                 'standards measured before and after the samples (tab "Standards and correction").')
+            text.append('Message of the instrument: ' + ' '.join(m if m.endswith('.') else m + '.' for m in c['messages']))
+        if not check['no_line'] and self.project.settings.correction_model != 'instrument':
+            text.append('Plasmatti then corrects the concentrations with the standards measured with the samples.')
         if identification.made_up_spectra(self.project):
-            text = 'Demo: this calibration is made up from the demo\'s numbers. ' + text
-        self.cal_text.setText(text)
+            text.append('The calibration of the demo is invented.')
+        self.cal_text.setText(' '.join(text))
 
 
 class ResultsPage(Page):
@@ -2837,11 +2578,11 @@ class ResultsPage(Page):
         self.filter_key = 'all'
         self.decision_cards = []
         v = QVBoxLayout(self)
-        widgets.help_row(v, self, 'Answer the decisions (if any), check the results, then click Next.', 'Results help', RESULTS_HELP)
+        widgets.help_row(v, self, 'Click a result to see how it was calculated.', 'Instructions for Step 5', RESULTS_HELP)
         self.ident = widgets.banner('', 'warn')          # only shown when something is still open
         v.addWidget(self.ident)
         links = QHBoxLayout()
-        self.questions_btn = QPushButton('Open questions')
+        self.questions_btn = QPushButton('Answer the questions')
         links.addWidget(self.questions_btn)
         links.addStretch(1)
         v.addLayout(links)
@@ -2871,7 +2612,7 @@ class ResultsPage(Page):
             b = QPushButton('')
             b.setCheckable(True)
             b.setProperty('key', key)
-            bg, fg = core.CATEGORY_COLOURS.get(key, ('#FFFFFF', '#0F172A'))
+            bg, fg = core.CATEGORY_COLORS.get(key, ('#FFFFFF', '#0F172A'))
             border = {'ok': '#94A3B8', 'below_limit': '#CBD5E1', 'attention': '#F2C79B', 'blocked': '#F3A5A5'}.get(key, '#94A3B8')
             b.setStyleSheet(f'QPushButton {{ padding:4px 10px; background:{bg}; color:{fg}; border:1px solid {border}; '
                             f'border-radius:4px; }} QPushButton:checked {{ border:2px solid #1D4ED8; font-weight:700; }}')
@@ -2884,7 +2625,7 @@ class ResultsPage(Page):
         self.unit_label.setStyleSheet('color:#475569;')
         chips.addWidget(self.unit_label)
         chips.addSpacing(12)
-        self.grid_btn = QPushButton('Grid')
+        self.grid_btn = QPushButton('Table')
         self.list_btn = QPushButton('List')
         self.view_group = QButtonGroup(self)
         for b in (self.grid_btn, self.list_btn):
@@ -2916,39 +2657,25 @@ class ResultsPage(Page):
         rl = QVBoxLayout(right)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.addWidget(self.details, 1)
-        self.regime_btn = QPushButton('Change low/high standard')
+        self.regime_btn = QPushButton('Choose the standard')
         rl.addWidget(self.regime_btn)
-        self.replicate_btn = QPushButton('Exclude replicates by hand')
-        self.replicate_btn.setToolTip("Exclude replicates of this result, with a reason. This replaces the outlier test "
-                                      'for this result and is saved with the project.')
+        self.replicate_btn = QPushButton('Choose the replicates')
+        self.replicate_btn.setToolTip('Choose which replicates of this result are used, and give the reason')
         rl.addWidget(self.replicate_btn)
         split.addWidget(right)
         split.setSizes([1000, 460])
         v.addWidget(split, 1)
         tools = QHBoxLayout()
         self.save_btn = QPushButton('Save project')
-        self.adv_btn = QToolButton()
-        self.adv_btn.setText('More')
-        self.adv_btn.setPopupMode(QToolButton.InstantPopup)
-        menu = QMenu(self.adv_btn)
-        self.act_ident = menu.addAction('Identification of samples, blanks and standards')
-        self.act_method = menu.addAction('Method and wavelengths')
-        menu.addSeparator()
-        self.act_compare = menu.addAction('Compare with a workbook')
-        self.act_notes = menu.addAction('All processing notes')
-        self.adv_btn.setMenu(menu)
-        self.plots_btn = QPushButton('Advanced tools (plots)')
-        self.plots_btn.setToolTip('Replicates, standards, drift and the instrument calibration as plots. Nothing there changes a result.')
+        self.plots_btn = QPushButton('Plots')
+        self.plots_btn.setToolTip('See the replicates and the standards as plots')
         tools.addWidget(self.save_btn)
         self.channels_btn = QPushButton('Choice of wavelengths')
-        self.channels_btn.setToolTip('Every wavelength of every element with the numbers that decided the choice.')
+        self.channels_btn.setToolTip('See which wavelength was used for each element, and why')
         tools.addStretch(1)
         tools.addWidget(self.channels_btn)
         tools.addWidget(self.plots_btn)
-        tools.addWidget(self.adv_btn)
         v.addLayout(tools)
-        self.act_ident.triggered.connect(self.edit_identification)
-        self.act_method.triggered.connect(self.edit_method)
         self.checks_btn.toggled.connect(lambda *_: self._show_cards())
         self.questions_btn.clicked.connect(self.open_questions)
         self.chip_group.buttonClicked.connect(self._chip)
@@ -2959,8 +2686,6 @@ class ResultsPage(Page):
         self.replicate_btn.clicked.connect(self.exclude_replicates)
         self.save_btn.clicked.connect(self.save_session)
         self.plots_btn.clicked.connect(self.open_plots)
-        self.act_compare.triggered.connect(self.compare)
-        self.act_notes.triggered.connect(self.show_notes)
         self.channels_btn.clicked.connect(self.show_channels)
 
     def initializePage(self):
@@ -2974,12 +2699,11 @@ class ResultsPage(Page):
         problems = []
         if not report.get('ready'):
             n = len(report.get('issues', []))
-            problems.append(f'{n} question{"" if n == 1 else "s"} about the measurements still need an answer. '
-                            'Click "Open questions".')
+            problems.append(f'{n} question{"" if n == 1 else "s"} {"is" if n == 1 else "are"} not answered yet. Click "Answer the questions".')
         if not prep['ready']:
-            problems.append('The samples step is not complete. Click "3. Samples" on the left.')
+            problems.append('Step 3 is not finished. Click "3. Samples" on the left.')
         if report.get('review_only'):
-            problems.append('The files did not agree; these results are for review only.')
+            problems.append('For review only. The averages in the file from the instrument software do not agree with the measurements.')
         self.ident.setText(' '.join(problems))
         self.ident.setVisible(bool(problems))
         widgets.set_tone(self.ident, 'bad' if (not report.get('ready') or not prep['ready']) else 'warn')
@@ -3043,59 +2767,44 @@ class ResultsPage(Page):
         number = 0
         for r in self.decisions():
             number += 1
-            f = widgets.numeric_text
-            lo, hi, th = r.low_candidate_mg_l, r.high_candidate_mg_l, r.regime_threshold_mg_l
-            text = (f'<p style="font-size:16px; font-weight:650; margin:0 0 4px 0;">{number}. {_html.escape(r.element)} in '
-                    f'{_html.escape(r.report_name)}: use the low or the high standard?</p>'
-                    f'<p style="margin:2px 0;">The instrument measured <b>{r.original_mean:.4g} mg/L</b> (mean of the replicates, '
-                    f'as in the instrument file). After subtracting the blank and correcting with the standard, this becomes '
-                    f'<b>{lo:.4g} mg/L</b> with the low standard and <b>{hi:.4g} mg/L</b> with the high standard. '
-                    f'These two values are calculated; they are not in the instrument file. Plasmatti uses the low standard for '
-                    f'results up to {f(th)} mg/L and the high standard above it, but here both results agree with their '
-                    'own standard, so Plasmatti cannot choose safely.</p>'
-                    '')
+            lo, hi = r.low_candidate_mg_l, r.high_candidate_mg_l
+            text = (f'<p style="font-size:16px; font-weight:650; margin:0 0 4px 0;">{number}. Which standard should correct '
+                    f'{_html.escape(r.element)} in {_html.escape(r.report_name)}?</p>'
+                    f'<p style="margin:2px 0;">The result is <b>{lo:.4g} mg/L</b> with the low standard and <b>{hi:.4g} mg/L</b> with the high '
+                    'standard.</p>')
             self._card(text, [(f'Low standard ({lo:.4g} mg/L)', lambda _=False, r=r: self.choose_regime(r, 'low')),
                               (f'High standard ({hi:.4g} mg/L)', lambda _=False, r=r: self.choose_regime(r, 'high'))])
-        pass
-        for note in (self.project.source_warnings or []):
-            if note.startswith(importers.BASIS_NOTE_START):
-                self._card('<p style="font-size:15px; font-weight:650; margin:0 0 4px 0;">Dilution check not possible</p>'
-                           f'<p style="margin:2px 0;">{_html.escape(note[len(importers.BASIS_NOTE_START):])}</p>', info=True)
-                summary.append('dilution check not possible')
         checks = getattr(a, 'standard_checks', None) or []
         if checks:
             lines = grouped_standard_checks(checks)
             items = ''.join(f'<li>{x}</li>' for x in lines[:12])
-            more = (f'<p style="margin:2px 0;">and {len(lines) - 12} more (see the Notes sheet of the export).</p>'
-                    if len(lines) > 12 else '')
-            text = (f'<p style="font-size:15px; font-weight:650; margin:0 0 4px 0;">Check the standards: '
-                    f'{len(checks)} standard{"" if len(checks) == 1 else "s"} more than '
-                    f'{core.STANDARD_CHECK_TOLERANCE:.0%} from the nominal value</p>'
-                    f'<ul style="margin:2px 0 2px -20px;">{items}</ul>{more}'
-                    '<p style="margin:2px 0;">' + ('The results' if self.project.settings.correction_model == 'instrument'
-                                                    else 'Results corrected with these standards')
-                    + ' may be biased. Nothing was changed; this is listed in the export.</p>')
-            self._card(text, info=True)
-            summary.append(f'{len(checks)} standard{"" if len(checks) == 1 else "s"} more than '
-                           f'{core.STANDARD_CHECK_TOLERANCE:.0%} off')
+            more = f'<p style="margin:2px 0;">There are {len(lines) - 12} more. See the sheet Notes after the export.</p>' if len(lines) > 12 else ''
+            tol = f'{100 * core.STANDARD_CHECK_TOLERANCE:.0f} %'
+            title = f'A standard was more than {tol} wrong' if len(checks) == 1 else f'{len(checks)} standards were more than {tol} wrong'
+            self._card(f'<p style="font-size:15px; font-weight:650; margin:0 0 4px 0;">{title}</p>'
+                       f'<ul style="margin:2px 0 2px -20px;">{items}</ul>{more}'
+                       f'<p style="margin:2px 0;">The results marked with {wording.DAGGER} can be less accurate.</p>', info=True)
+            summary.append(title)
         above = defaultdict(list)
         for r in a.results:
-            if any(n.startswith('Above the highest standard') for n in r.notes):
+            if any(n.startswith('Above the highest standard') for n in r.notes) and getattr(r, 'dilution_used', None) is not False:
                 above[(r.element, r.channel)].append(r)
         if above:
             lines = []
             for (element, channel), rs in sorted(above.items()):
                 top = max(core.CorrectionContext(self.project).standards(element, channel) or [0])
-                peak = max(x.corrected_mean_mg_l for x in rs)
-                lines.append(f'<li>{_html.escape(element)} ({_html.escape(channel)}): {len(rs)} result{"" if len(rs) == 1 else "s"}, '
-                             f'up to {peak:.4g} mg/L in the measured solution; highest standard {top:g} mg/L.</li>')
-            text = ('<p style="font-size:15px; font-weight:650; margin:0 0 4px 0;">Above the highest standard</p>'
-                    f'<ul style="margin:2px 0 2px -20px;">{"".join(lines[:12])}</ul>'
-                    '<p style="margin:2px 0;">These results are extrapolated beyond the standards and may be wrong. '
-                    'Dilute the samples and measure them again. Nothing was changed; this is listed in the export.</p>')
-            self._card(text, info=True)
+                for x in rs:
+                    lines.append(f'<li>{_html.escape(element)} in {_html.escape(x.report_name)}: {x.corrected_mean_mg_l:.3g} mg/L was measured, '
+                                 f'but the highest standard contains {top:g} mg/L.</li>')
             n_above = sum(len(rs) for rs in above.values())
-            summary.append(f'{n_above} result{"" if n_above == 1 else "s"} above the highest standard')
+            title = f'{n_above} result{" is" if n_above == 1 else "s are"} above the highest standard'
+            more = f'<p style="margin:2px 0;">There are {len(lines) - 12} more.</p>' if len(lines) > 12 else ''
+            one = n_above == 1
+            self._card(f'<p style="font-size:15px; font-weight:650; margin:0 0 4px 0;">{title}</p>'
+                       f'<ul style="margin:2px 0 2px -20px;">{"".join(lines[:12])}</ul>{more}'
+                       f'<p style="margin:2px 0;">{"It is" if one else "They are"} marked with {wording.ARROW}. Dilute the sample{"" if one else "s"} '
+                       f'and measure {"it" if one else "them"} again.</p>', info=True)
+            summary.append(title)
         groups = {}
         for r in a.results:
             if r.category != 'blocked':
@@ -3106,15 +2815,16 @@ class ResultsPage(Page):
             groups.setdefault((r.element, reason), []).append(r.report_name)
         for (element, reason), names in sorted(groups.items()):
             n = len(names)
-            who = 'all samples' if n == len({x.sequence for x in a.results}) else ', '.join(names[:4]) + (f' and {n - 4} more' if n > 4 else '')
-            text = (f'<p style="font-size:15px; font-weight:650; margin:0 0 4px 0;">Not calculated: {_html.escape(element)} '
-                    f'({n} result{"" if n == 1 else "s"}, {_html.escape(who)})</p>'
-                    f'<p style="margin:2px 0;">Reason: {_html.escape(reason)}.</p>'
-                    '<p style="margin:2px 0;">These results are reported as "not calculated". Nothing is estimated.</p>')
+            every = n == len({x.sequence for x in a.results})
+            who = 'all samples' if every else f'{n} sample{"" if n == 1 else "s"}'
+            listed = '' if every else f' ({", ".join(names[:4])}' + (f' and {n - 4} more' if n > 4 else '') + ')'
+            text = (f'<p style="font-size:15px; font-weight:650; margin:0 0 4px 0;">{_html.escape(element)} was not calculated in {who}</p>'
+                    f'<p style="margin:2px 0;">{_html.escape(reason[:1].upper() + reason[1:])}{_html.escape(listed)}. Plasmatti does not estimate '
+                    'these results.</p>')
             self._card(text, info=True)
             not_calc += n
         if not_calc:
-            summary.append(f'{not_calc} result{"" if not_calc == 1 else "s"} not calculated')
+            summary.append(f'{not_calc} result{" was" if not_calc == 1 else "s were"} not calculated')
         self.check_summary = summary
         self._show_cards()
 
@@ -3123,12 +2833,13 @@ class ResultsPage(Page):
         summary = getattr(self, 'check_summary', [])
         open_ = self.checks_btn.isChecked()
         self.checks_btn.setVisible(bool(summary))
-        self.checks_btn.setText(('\u25BE  ' if open_ else '\u25B8  ') + 'Checks: ' + '  \u00B7  '.join(summary)
+        n = len(summary)
+        self.checks_btn.setText(('\u25BE  ' if open_ else '\u25B8  ') + f'{n} thing{"" if n == 1 else "s"} to check'
                                 + ('   (click to hide)' if open_ else '   (click to show)'))
         for c in self.decision_cards:
             c.setVisible(not c.info or open_)
         self.cards_scroll.setVisible(any(not c.isHidden() for c in self.decision_cards))
-        QTimer.singleShot(0, self, self._fit_cards)   # cancelled if the page is deleted
+        QTimer.singleShot(0, self, self._fit_cards)   # canceled if the page is deleted
 
     def _fit_cards(self):
         """Give each card exactly the height its wrapped text needs; scroll only when many."""
@@ -3165,6 +2876,11 @@ class ResultsPage(Page):
         self.filter_key = button.property('key')
         self.populate()
 
+    def show_group(self, key):
+        """Show only the results of one group (as a click on its button)."""
+        self.chips[key].setChecked(True)
+        self._chip(self.chips[key])
+
     def _matches(self, r):
         return self.filter_key == 'all' or core.screen_category(r) == self.filter_key
 
@@ -3182,10 +2898,15 @@ class ResultsPage(Page):
             self.details.setPlainText(self.host.analysis_error or 'No results.')
             return
         counts = Counter(core.screen_category(r) for r in a.results)
-        self.chips['all'].setText(f'All {len(a.results)}')
+        limits = wording.has_limits(a)
+        self.chips['all'].setText(f'All results: {len(a.results)}')
         for key in ('ok', 'below_limit', 'attention', 'blocked'):
-            self.chips[key].setText(f'{core.SCREEN_LABELS[key]}: {counts.get(key, 0)}')
+            self.chips[key].setText(f'{wording.group_label(key, limits)}: {counts.get(key, 0)}')
             self.chips[key].setVisible(counts.get(key, 0) > 0 or key == self.filter_key)
+        for b in self.chips.values():             # wide enough for the bold text of the chosen button
+            font = b.font()
+            font.setBold(True)
+            b.setMinimumWidth(QFontMetrics(font).horizontalAdvance(b.text()) + 30)
         grid_mode = self.grid_btn.isChecked()
         self.grid.setVisible(grid_mode)
         self.table.setVisible(not grid_mode)
@@ -3197,15 +2918,15 @@ class ResultsPage(Page):
 
     def _paint(self, item, r):
         cat = core.screen_category(r)
-        bg, fg = core.CATEGORY_COLOURS[cat]
+        bg, fg = core.CATEGORY_COLORS[cat]
         if not self._matches(r):
             bg, fg = '#FFFFFF', '#CBD5E1'
         elif getattr(r, 'dilution_used', None) is False:
             bg, fg = '#F8FAFC', '#475569'          # another dilution of this sample is recommended
         item.setBackground(QColor(bg))
         item.setForeground(QColor(fg))
-        item.setToolTip(f'{r.report_name}, {r.element}: {r.reported} {r.units} - '
-                        f'{flag_words(r, self.project.settings.rsd_limit)}')
+        item.setToolTip(f'{r.report_name}, {r.element}: {r.reported} {r.units}. '
+                        f'{wording.status_text(r)}')
 
     def _fill_grid(self, a):
         order = [e for e in (self.project.method_element_order or []) if any(r.element == e for r in a.results)]
@@ -3225,7 +2946,7 @@ class ResultsPage(Page):
         row_of = {seq: i for i, (seq, _) in enumerate(samples)}
         col_of = {e: j for j, e in enumerate(order)}
         for idx, r in enumerate(a.results):
-            item = widgets.readonly('not calc.' if r.category == 'blocked' else r.reported + core.mark_symbols(r))
+            item = widgets.readonly('Not calculated' if r.category == 'blocked' else r.reported + core.mark_symbols(r))
             item.setData(Qt.UserRole, idx)
             item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             self._paint(item, r)
@@ -3239,7 +2960,7 @@ class ResultsPage(Page):
                 self.grid.setRowHidden(i, i not in keep_rows)
             for j in range(len(order)):
                 self.grid.setColumnHidden(j, j not in keep_cols)
-        self.grid.setToolTip(f'Results in {unit}. Click a result to see how it was calculated.')
+        self.grid.setToolTip('')
         target = next(((row_of[r.sequence], col_of[r.element]) for r in a.results if self._matches(r)), None)
         if target:
             self.grid.setCurrentCell(*target)
@@ -3250,15 +2971,14 @@ class ResultsPage(Page):
                 continue
             i = self.table.rowCount()
             self.table.insertRow(i)
-            words = flag_words(r, self.project.settings.rsd_limit)
-            for c, value in enumerate((r.report_name, r.element, 'not calc.' if r.category == 'blocked'
+            for c, value in enumerate((r.report_name, r.element, 'Not calculated' if r.category == 'blocked'
                                        else r.reported + core.mark_symbols(r),
-                                       r.sd_display, r.units, words[:1].upper() + words[1:])):
+                                       r.sd_display, r.units, wording.status_text(r))):
                 item = widgets.readonly(value)
                 item.setData(Qt.UserRole, idx)
                 if c in (2, 3):
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                bg, fg = core.CATEGORY_COLOURS[core.screen_category(r)]
+                bg, fg = core.CATEGORY_COLORS[core.screen_category(r)]
                 if getattr(r, 'dilution_used', None) is False:
                     bg, fg = '#F8FAFC', '#475569'      # another dilution of this sample is recommended
                     if c in (2, 3):
@@ -3307,14 +3027,14 @@ class ResultsPage(Page):
         if r is None or not self._can_exclude(r):
             return
         dialog = widgets.ReplicateExclusionDialog(self.project, r.sequence, r.channel,
-                                                  title=f'{r.report_name}, {r.element}', parent=self)
+                                                  title=r.report_name, parent=self)
         if dialog.exec() == QDialog.Accepted:
             self._adopt(dialog.project)
 
     def open_plots(self):
         h = self.host
         if h.analysis is None:
-            widgets.ui.info(self, 'Advanced tools', 'The plots need calculated results. Answer the open questions first.')
+            widgets.ui.info(self, 'Plots', 'There are no results yet. Answer the questions in Step 2 first.')
             return
         r = self.selected_result()
         try:
@@ -3329,7 +3049,7 @@ class ResultsPage(Page):
             dialog = AdvancedToolsDialog(self, h.project, h.analysis, element=r.element if r else None,
                                          sequence=r.sequence if r else None, adopt=adopt)
         except Exception as exc:
-            widgets.ui.warn(self, 'Advanced tools', exc)
+            widgets.ui.warn(self, 'Plots', exc)
             return
         dialog.setModal(False)
         dialog.show()
@@ -3364,33 +3084,9 @@ class ResultsPage(Page):
         self.host.check_identification(self)
         self.recalculate()
 
-    def edit_identification(self):
-        dlg = widgets.IdentificationDetailsDialog(self.project, self)
-        dlg.exec()
-        if dlg.changed:
-            self._adopt(dlg.project)
-
-    def edit_method(self):
-        dlg = widgets.MethodDialog(self.project, self)
-        if dlg.exec() == QDialog.Accepted:
-            self._adopt(dlg.project)
-
-    def edit_rules(self):
-        dlg = widgets.RulesDialog(self.project, self)
-        try:
-            if dlg.exec() == QDialog.Accepted and dlg.project is not None:
-                self._adopt(dlg.project)
-        finally:
-            dlg.deleteLater()
-
-    def edit_preparation(self):
-        dlg = widgets.PreparationDialog(self.project, self)
-        if dlg.exec() == QDialog.Accepted and dlg.project is not None:
-            self._adopt(dlg.project)
-
     def open_questions(self):
         dlg = QDialog(self)
-        dlg.setWindowTitle('Questions about this run')
+        dlg.setWindowTitle('Questions')
         dlg.resize(900, 520)
         v = QVBoxLayout(dlg)
         holder = {'project': self.project}
@@ -3408,55 +3104,14 @@ class ResultsPage(Page):
         self.recalculate()
 
     def save_session(self):
-        path, _ = QFileDialog.getSaveFileName(self, 'Save project', 'Plasmatti.plasmati.json', 'Plasmatti project (*.plasmati.json)')
+        path, _ = QFileDialog.getSaveFileName(self, 'Save project', 'Plasmatti.plasmatti.json', 'Plasmatti project (*.plasmatti.json)')
         if not path:
             return
         try:
             widgets.run_task(self, 'Saving project', lambda p=self.project: history.save_project(p, path))
-            widgets.ui.info(self, 'Project saved', 'Measurements, identification, method, preparation and decisions were saved.')
+            widgets.ui.info(self, 'The project was saved', 'You can open it again in Step 1 with "Open saved project".')
         except Exception as exc:
-            widgets.ui.warn(self, 'Project not saved', exc)
-
-    def compare(self):
-        if self.host.analysis is None:
-            return
-        path, _ = QFileDialog.getOpenFileName(self, "Select an edited AVG or report workbook", '', 'Excel workbooks (*.xls *.xlsx)')
-        if not path:
-            return
-        try:
-            try:
-                rows = widgets.run_task(self, 'Comparing historical calculation cells', lambda: history.compare_manual(self.project, self.host.analysis, path))
-                exact = sum(abs(r['arithmetic_delta']) < 1e-10 for r in rows)
-                matched = sum(r.get('software_delta') is not None for r in rows)
-                message = f'{len(rows)} historical formula cells; {exact} reproduce from their stored inputs; {matched} matched automatic results.'
-            except ValueError:
-                rows = widgets.run_task(self, 'Comparing final report cells', lambda: history.compare_final_report(self.host.analysis, path))
-                unfilled = sum(r['report_state'] == 'unfilled' for r in rows)
-                message = f'{len(rows)} labelled report cells; {unfilled} are empty template cells (not counted as matches).'
-            out, _ = QFileDialog.getSaveFileName(self, 'Save detailed comparison', 'Plasmatti_comparison.csv', 'CSV (*.csv)')
-            if out:
-                history.save_comparison(rows, out)
-            widgets.ui.info(self, 'Historical comparison', message + '\n\nArithmetic agreement is not end-to-end validation.')
-        except Exception as exc:
-            widgets.ui.warn(self, 'Comparison failed', exc)
-
-    def _text_dialog(self, title, text):
-        dlg = QDialog(self)
-        dlg.setWindowTitle(title)
-        dlg.resize(900, 560)
-        v = QVBoxLayout(dlg)
-        box = QPlainTextEdit(text)
-        box.setReadOnly(True)
-        v.addWidget(box)
-        b = QDialogButtonBox(QDialogButtonBox.Close)
-        b.rejected.connect(dlg.reject)
-        v.addWidget(b)
-        dlg.exec()
-
-    def show_notes(self):
-        a = self.host.analysis
-        notes = (a.notes if a else []) + [f'Decision: {d}' for d in self.project.decision_log] + self.project.migration_notes
-        self._text_dialog('Processing notes', '\n\n'.join(str(n) for n in notes) or 'No notes.')
+            widgets.ui.warn(self, 'The project was not saved', exc)
 
     def show_channels(self):
         a = self.host.analysis
@@ -3477,13 +3132,13 @@ class ExportPage(Page):
     def __init__(self):
         super().__init__()
         self.setTitle(step_title(EXPORT))
-        self.setSubTitle('Writes the results and the explanations into a new folder.')
+        self.setSubTitle('Save your results in a new folder.')
         v = QVBoxLayout(self)
-        widgets.help_row(v, self, 'Choose the folder, then click Export.', 'Export help', EXPORT_HELP)
+        widgets.help_row(v, self, 'Choose the folder, then click Export.', 'Instructions for Step 6', EXPORT_HELP)
         row = QHBoxLayout()
         self.path = QLineEdit()
         self.browse = QPushButton('Browse')
-        row.addWidget(QLabel('Save in folder:'))
+        row.addWidget(QLabel('Save in folder'))
         row.addWidget(self.path, 1)
         row.addWidget(self.browse)
         v.addLayout(row)
@@ -3519,20 +3174,27 @@ class ExportPage(Page):
         a = self.host.analysis
         counts = Counter(core.screen_category(r) for r in a.results) if a else Counter()
         st = self.project.settings
-        rows = ''.join(f'<tr><td style="padding:2px 18px 2px 0;">{core.SCREEN_LABELS[k]}</td>'
-                       f'<td align="right"><b>{counts.get(k, 0)}</b></td></tr>' for k in ('ok', 'below_limit', 'attention', 'blocked'))
+        limits = wording.has_limits(a) if a else False
+        rows = ''.join(f'<tr><td style="padding:2px 18px 2px 0;">{wording.group_label(k, limits)}</td>'
+                       f'<td align="right"><b>{counts.get(k, 0)}</b></td></tr>' for k in ('ok', 'below_limit', 'attention', 'blocked')
+                       if limits or k != 'below_limit')
+        used = wording.wavelength_words(self.project, a).split(',')[0] if a else ''
+        rules = [wording.correction_words(st), wording.outlier_words(st).split(',')[0], 'wavelengths chosen with the ' + used]
+        rules = ', '.join([rules[0]] + [x if x.startswith(('Grubbs', 'Dixon')) else x[:1].lower() + x[1:] for x in rules[1:]])
+        rules = rules[:1].lower() + rules[1:]
+        rules = rules.replace('the Calibration', 'the calibration').replace('the Standards', 'the standards')
+        n = len(a.results) if a else 0
         self.summary.setText(
-            f'<p style="font-size:15px;"><b>{_esc(core.run_name(st))}</b> &nbsp;|&nbsp; {st.sample_type} '
-            f'&nbsp;|&nbsp; {len(a.results) if a else 0} results in {core.report_unit(st)}</p>'
+            f'<p style="font-size:15px;"><b>{_esc(core.run_name(st))}</b> &nbsp;|&nbsp; {core.SAMPLE_TYPE_NAMES.get(st.sample_type, st.sample_type)} '
+            f'&nbsp;|&nbsp; {n} result{"" if n == 1 else "s"} in {core.report_unit(st)}</p>'
             f'<table style="font-size:14px;">{rows}</table>'
-            '<p style="color:#475569;">The same groups as on the Results page.</p>'
-            f'<p><b>Rules:</b> {_esc(widgets.rules_summary(st))}</p>'
+            f'<p style="font-size:14px;"><b>Calculation rules:</b> {_esc(rules)}</p>'
             '<p style="font-size:14px;"><b>A new folder will contain:</b></p><ul style="font-size:14px;">'
-            '<li><b>ICP results - review.xlsx</b>: the results for checking, coloured, with remarks</li>'
-            '<li><b>ICP results - report.xlsx</b>: the results for the researcher</li>'
-            '<li><b>Detailed explanations.docx</b>: every calculation in words and formulas</li>'
-            '<li><b>Detailed calculations.xlsx</b>: the same numbers as tables, to sort, filter and check</li>'
-            '<li><b>Project.plasmati.json</b>: the saved project; reopen it with "Open saved project"</li></ul>')
+            '<li><b>ICP results - review.xlsx</b>: all results with colors and remarks, for your own check</li>'
+            '<li><b>ICP results - report.xlsx</b>: the results without colors and remarks, ready to share</li>'
+            '<li><b>Detailed explanations.docx</b>: how each result was calculated, in words and formulas</li>'
+            '<li><b>Detailed calculations.xlsx</b>: all numbers of the calculation in tables</li>'
+            '<li><b>Project.plasmatti.json</b>: the saved project, which you can open again in Step 1</li></ul>')
 
     def copy_citation(self):
         QGuiApplication.clipboard().setText(core.APP_CITATION_TEXT)
@@ -3549,7 +3211,7 @@ class ExportPage(Page):
     def validatePage(self):
         p = self.path.text().strip()
         if os.path.exists(p) and not os.path.isdir(p):
-            widgets.ui.warn(self, 'Export', 'The output location exists but is not a folder.')
+            widgets.ui.warn(self, 'The files were not saved', 'This is a file, not a folder. Choose a folder.')
             return False
         self.host.output_folder = p
         self.host.output_folder_run = tuple(self.host.paths)
@@ -3563,7 +3225,7 @@ class ExportPage(Page):
         h = self.host
         if h.output_folder and getattr(h, 'output_folder_run', None) == tuple(h.paths):
             return h.output_folder
-        if not h.is_demo and not identification.is_vendor_demo(h.replicate_paths):
+        if not h.is_demo:
             if h.instrument_day:
                 # The database is in the instrument's own data folder: the session's other files decide,
                 # otherwise Documents (never the instrument's folder).
@@ -3606,6 +3268,7 @@ class PlasmattiWizard(QWizard):
         self.autosampler_path = ''
         self.summary_path = ''
         self.dissolution_path = ''
+        self.dissolution_decimal = ('', 'auto')          # (dissolution file, how its numbers are written)
         self.instrument_day = None          # the day chosen in the instrument database: {'key', 'name', 'label'}
         self.name_edits = {}                # sample names edited for a database import: {measurement: name}
         self.export_profile = None          # how to read another instrument's export, when described by the user
@@ -3617,7 +3280,6 @@ class PlasmattiWizard(QWizard):
         self.output_folder_run = None       # the run (its files) the output folder was chosen for
         self.saved_project_path = ''        # the project file, when a saved project was opened
         self.is_demo = False
-        self.archive_dir = None
         self.last_export = None
         self.fresh_project = False          # True after a new import
         self.setWindowTitle(f'{core.APP_NAME} {core.APP_VERSION}')
@@ -3636,9 +3298,10 @@ class PlasmattiWizard(QWizard):
         self.setPage(RESULTS, ResultsPage())
         self.setPage(EXPORT, ExportPage())
         self.setStartId(WELCOME)
-        self.setButtonLayout([QWizard.Stretch, QWizard.BackButton, QWizard.NextButton, QWizard.CustomButton1,
+        self.setButtonLayout([QWizard.CustomButton2, QWizard.Stretch, QWizard.BackButton, QWizard.NextButton, QWizard.CustomButton1,
                               QWizard.FinishButton, QWizard.CancelButton])
         self.button(QWizard.CustomButton1).clicked.connect(lambda *_: self.make_exe())
+        self.button(QWizard.CustomButton2).clicked.connect(lambda *_: AboutDialog(self).exec())
         self.currentIdChanged.connect(lambda *_: self._exe_button())
         self.steps = StepList()
         self.steps.on_click = self.go_to_step
@@ -3670,9 +3333,14 @@ class PlasmattiWizard(QWizard):
     def _exe_button(self):
         """'Create Plasmatti.exe' between Start and Close, on the welcome page, when not running as Plasmatti.exe."""
         script = build.main_script()
-        show = self.currentId() == WELCOME and script is not None
+        first = self.currentId() == WELCOME
+        self.setOption(QWizard.HaveCustomButton2, first)          # "About Plasmatti" at the bottom left of the first page
+        if first:
+            self.setButtonText(QWizard.CustomButton2, 'About Plasmatti')
+        show = first and script is not None
         self.setOption(QWizard.HaveCustomButton1, show)
         self.button(QWizard.CustomButton1).setVisible(show)     # never an empty button on the other pages
+        self.button(QWizard.CustomButton2).setVisible(first)
         if show:
             self.setButtonText(QWizard.CustomButton1, 'Create Plasmatti.exe')
             self.button(QWizard.CustomButton1).setToolTip('Make one program file that starts without Python')
@@ -3738,9 +3406,6 @@ class PlasmattiWizard(QWizard):
         self.analysis_error = ''
         self.input_signature = None
         self.loaded_paths = []
-        if self.archive_dir and os.path.basename(self.archive_dir).startswith('plasmati_history_'):
-            shutil.rmtree(self.archive_dir, ignore_errors=True)
-        self.archive_dir = None
         self.is_demo = False
         self.saved_project_path = ''
 
@@ -3803,31 +3468,44 @@ class PlasmattiWizard(QWizard):
         if not self.validateCurrentPage():
             return
         if self.analysis is None:
-            widgets.ui.warn(self, 'Nothing to export', 'No results are available.')
+            widgets.ui.info(self, 'Export', 'There are no results yet. Answer the questions in Step 2 first.')
             return
-        flagged = sum(core.screen_category(r) in ('attention', 'blocked') for r in self.analysis.results)
-        if flagged and not widgets.ui.ask(self, 'Export',
-                                  f'{flagged} result{"s need" if flagged != 1 else " needs"} attention, or '
-                                  f'{"were" if flagged != 1 else "was"} not calculated. In the workbooks they are coloured '
-                                  'orange or red, as on the Results page, and explained in the Remarks.\n\n'
-                                  'Export all results now, or go back to the Results page to look at them first?',
-                                  default_yes=True, yes='Export', no='Back to the results'):
-            return
+        groups = Counter(core.screen_category(r) for r in self.analysis.results)
+        attention, blocked = groups.get('attention', 0), groups.get('blocked', 0)
+        if attention or blocked:
+            def count(n, one, more):
+                return f'{n} result{" " + one if n == 1 else "s " + more}'
+            parts = ([count(attention, 'needs attention', 'need attention')] if attention else [])
+            if blocked:
+                parts.append(count(blocked, 'was not calculated', 'were not calculated') if not attention else
+                             f'{blocked} {"was" if blocked == 1 else "were"} not calculated')
+            total = attention + blocked
+            color = 'orange' if not blocked else 'red' if not attention else 'orange or red'
+            text = (', and '.join(parts) + '. ' + ('It is ' if total == 1 else 'They are ') + color + ' in the Excel file for your own check, and '
+                    + ('a remark explains why.' if total == 1 else 'the remarks explain why.')
+                    + f'\n\nDo you want to export now, or look at {"this result" if total == 1 else "these results"} first?')
+            if not widgets.ui.ask(self, 'Export', text, default_yes=True, yes='Export now',
+                                  no='Look at the result' if total == 1 else 'Look at the results'):
+                self.back()                                   # Step 5, with only these results
+                self.page(RESULTS).show_group('attention' if attention else 'blocked')
+                return
         if (self.report or {}).get('review_only') and not widgets.ui.ask(
-                self, 'Export for review only', 'The AVG+STDEV workbook of this run did not agree with the measurements, and '
-                'you chose to continue. '
-                'The exported files are marked "for review only" until this is resolved.',
-                default_yes=False, yes='Export for review', no='Cancel'):
+                self, 'For review only', 'The averages in the file from the instrument software do not agree with the measurements. '
+                'The exported files are marked "for review only".\n\nDo you want to continue?',
+                default_yes=False, yes='Export', no='Cancel'):
             return
         try:
-            paths = widgets.run_task(self, 'Writing workbooks and analysis records',
+            paths = widgets.run_task(self, 'Saving the files',
                                lambda: workbooks.export_analysis(self.project, self.analysis, self.output_folder))
+        except OSError:
+            widgets.ui.warn(self, 'The files were not saved', 'Plasmatti cannot write in this folder. Choose another folder.')
+            return
         except Exception as exc:
-            widgets.ui.warn(self, 'Export failed', exc)
+            widgets.ui.warn(self, 'The files were not saved', exc)
             return
         self.last_export = paths
-        if widgets.ui.ask(self, 'Export complete', f'The files were written to a new folder:\n\n{paths["Folder"]}\n\n'
-                  'ICP results - report.xlsx is the workbook for the researcher.', default_yes=True, yes='Open the folder', no='Close'):
+        if widgets.ui.ask(self, 'Your results are saved', f'The five files are in this folder:\n\n{paths["Folder"]}', default_yes=True,
+                          yes='Open the folder', no='Close'):
             QDesktopServices.openUrl(QUrl.fromLocalFile(paths['Folder']))
 
 

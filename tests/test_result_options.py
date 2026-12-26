@@ -83,15 +83,17 @@ class CalibrationChoice(unittest.TestCase):
         a = P.analyze(project)
         text, checks = P.calculation_text(project, a)
         self.assertEqual(checks, [])
-        self.assertIn('Smallest average error of the calibration standards', text)
+        self.assertIn('is used. It has the smallest error.', text)
         self.assertNotIn('CHECK:', text)
         with tempfile.TemporaryDirectory() as tmp:
             out = P.export_analysis(project, a, tmp)
             import openpyxl
             wb = openpyxl.load_workbook(out['Detailed calculations'])
-            rows = [r for r in wb['Wavelength choice'].iter_rows(values_only=True) if r[0] == 'Mg']
-            self.assertEqual((rows[0][1], rows[0][2]), (self.channels[0], '\u2605'))
-            self.assertAlmostEqual(rows[0][6], 0.5)
+            sheet = list(wb['Wavelengths'].iter_rows(values_only=True))
+            self.assertIn('The calibration standards of the instrument were used.', sheet[0][0])
+            rows = [dict(zip(sheet[1], r)) for r in sheet[2:] if r[0] == 'Mg']
+            self.assertEqual((rows[0]['Wavelength'], rows[0]['Used']), (self.channels[0], '\u2713'))
+            self.assertAlmostEqual(rows[0]['Average error (%)'], 0.5)
             again = P.load_project(out['Project'])
             self.assertEqual(P.analyze(again).selected_channels, a.selected_channels)
 
@@ -160,7 +162,7 @@ class InstrumentResults(unittest.TestCase):
             import openpyxl
             ws = openpyxl.load_workbook(out['ICP results - report']).active
             words = ' '.join(str(c.value) for row in ws.iter_rows() for c in row if c.value is not None)
-            self.assertIn("These are the instrument's own results.", words)
+            self.assertIn('These are the results of the instrument.', words)
             self.assertIn('It is not the total uncertainty of the result.', words)
             self.assertIn(P.APP_CITATION_TEXT, words)
 
@@ -169,7 +171,8 @@ class InstrumentResults(unittest.TestCase):
         app = QApplication.instance() or QApplication([])
         panel = P.RulesPanel()
         panel.load(P.load_demo(prepared=True))
-        self.assertIn('This file has no calibration standards', panel.status.text())
+        self.assertFalse(panel.wavelength_note.isHidden())           # this file has no calibration standards
+        self.assertIn('no calibration standards', panel.wavelength_note.text())
         panel.option_buttons[('correction_model', 'instrument')].setChecked(True)
         self.assertEqual(panel.rules()['correction_model'], 'instrument')
         dialog = P.WavelengthChoiceDialog(self.project, self.analysis)

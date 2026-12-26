@@ -132,7 +132,7 @@ class Worksheet(unittest.TestCase):
         def fewer_lines(parts):
             parts[name + '3']['Measurements'].pop()
         trials = [(exchange, None, 'earlier time'), (repeat, None, 'in it twice'), (same_time, None, 'earlier time'),
-                  (renumber, None, 'missing or numbered twice'), (fewer_lines, None, 'same emission lines'),
+                  (renumber, None, 'missing or numbered twice'), (fewer_lines, None, 'same wavelengths'),
                   (lambda parts: parts.pop(name + '4'), first, 'part.s. are missing'),              # the last measurement
                   (lambda parts: parts.pop(name + '2'), first, 'part.s. are missing'),
                   (lambda parts: parts.update({name + '5': parts[name + '4']}), first, 'not in its own list')]

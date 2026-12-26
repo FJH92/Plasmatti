@@ -1,6 +1,6 @@
-DEMO DATA - INVENTED, NOT REAL MEASUREMENTS
+TEST FILES - INVENTED, NOT REAL MEASUREMENTS
 
-These demo files were made up for learning Plasmatti. No value comes from a real sample or laboratory.
+These files were made up for testing Plasmatti. No value comes from a real sample or laboratory.
 Each file is written in the layout of another instrument's software, so it goes through the same import as a
 real file of that software. The names of the software are used only to describe the layouts.
 

@@ -75,7 +75,16 @@ def _diss_column_kind(header):
     return None
 
 
-def _diss_number(value) -> Optional[float]:
+def _texts_of(grids):
+    return [c for _, rows in grids for row in rows for c in row if isinstance(c, str) and c]
+
+
+def unclear_number(path):
+    """A number in the file that can mean two things (1,000 is 1 or 1000), or '' when the file is clear."""
+    return importers.decimal_mark(_texts_of(_diss_read_grids(path)))[1]
+
+
+def _diss_number(value, decimal='auto') -> Optional[float]:
     """A number from a cell; None for an empty cell or a placeholder such as 'xxx'. Raises for other text."""
     if isinstance(value, bool):
         raise ValueError(str(value))
@@ -87,13 +96,7 @@ def _diss_number(value) -> Optional[float]:
     text = str(value if value is not None else '').strip()
     if text.casefold() in _DISS_NO_VALUE:
         return None
-    t = text.replace(' ', '')
-    if t.count(',') == 1 and '.' not in t:
-        t = t.replace(',', '.')
-    v = float(t)
-    if not math.isfinite(v):
-        raise ValueError(text)
-    return v
+    return importers.number(text, decimal=decimal)
 
 
 def _diss_read_grids(path):
@@ -137,11 +140,11 @@ def _diss_find_header(rows):
             columns = {}
             for c, k in kinds.items():
                 if k[0] == 'unitless':
-                    problems.append(f'The {k[1]} column "{row[c]}" has no unit, so its values are not used; write the '
-                                    f'unit in the header, for example "{k[1].capitalize()} ({"g" if k[1] == "mass" else "mL"})".')
+                    problems.append(f'The column "{row[c]}" has no unit, so it was not used. Write "Mass (g)" or "Mass (mg)".' if k[1] == 'mass'
+                                    else f'The column "{row[c]}" has no unit, so it was not used. Write "Volume (mL)" or "Volume (L)".')
                     continue
                 if k[0] in [x[0] for x in columns.values()]:
-                    problems.append(f'More than one {k[0].split("_")[0]} column; only the first is used.')
+                    problems.append(f'The file has more than one column with the {k[0].split("_")[0]}. Only the first one was used.')
                     continue
                 columns[c] = k
             return i, columns, problems
@@ -163,15 +166,20 @@ def _diss_volume_notes(rows, header_row):
     return notes
 
 
-def read_dissolution_file(path) -> dict:
-    """Everything that could be read from the file, and why anything could not. Never raises for the content."""
+def read_dissolution_file(path, decimal='auto') -> dict:
+    """Everything that could be read from the file, and why anything could not. Never raises for the content.
+
+    ``decimal``: 'auto' (found from the numbers in the file), 'comma' or 'dot'. A number that stays unclear, such as
+    1,000, is not used."""
     info = {'path': str(path), 'file_name': Path(str(path)).name, 'sheet': '', 'header_row': None,
             'entries': [], 'volume_ml': None, 'volume_text': '', 'skipped': [], 'problems': []}
     try:
         grids = _diss_read_grids(path)
     except Exception as exc:
-        info['problems'].append(f'The file could not be opened ({exc}).')
+        info['problems'].append(f'The file could not be opened. {exc}')
         return info
+    if decimal == 'auto':
+        decimal = importers.decimal_mark(_texts_of(grids))[0]
     for sheet, rows in grids:
         header_row, columns, problems = _diss_find_header(rows)
         if header_row is None:
@@ -186,8 +194,8 @@ def read_dissolution_file(path) -> dict:
             info['volume_ml'] = values[0]
             info['volume_text'] = notes[0][1]
         elif len(values) > 1:
-            info['problems'].append('Several final volumes are written above the table (' +
-                                    ', '.join(f'"{n[1]}"' for n in notes) + '), so none of them is used.')
+            info['problems'].append('There are different volumes above the table (' + ', '.join(f'"{n[1]}"' for n in notes) +
+                                    '), so none of them was used.')
         seen = {}
         for r in range(header_row + 1, len(rows)):
             row = rows[r]
@@ -203,7 +211,7 @@ def read_dissolution_file(path) -> dict:
                     continue
                 cell = row[c] if c < len(row) else ''
                 try:
-                    v = _diss_number(cell)
+                    v = _diss_number(cell, decimal)
                 except ValueError:
                     bad.append(f'{kind.split("_")[0]} "{cell}"')
                     letters, n = '', c + 1
@@ -217,9 +225,8 @@ def read_dissolution_file(path) -> dict:
             if bad:
                 # a value that is not a number stops this sample: no value of it is used, and the cell is shown (F6)
                 entry['note'] = 'not a number: ' + ', '.join(bad)
-                info['problems'].append(f'Row {r + 1} ("{name}"): ' + ', '.join(bad_cells) + ' is not a number, so no '
-                                        'value of this sample is used. Correct the file and import it again, or enter '
-                                        'the values in the table.')
+                info['problems'].append(f'"{name}" was not filled in, because {" and ".join(bad_cells)} '
+                                        f'{"is" if len(bad_cells) == 1 else "are"} not clear.')
                 info['skipped'].append({'row': r + 1, 'name': name, 'reason': entry['note']})
                 continue
             if entry.get('mass_g') is None:
@@ -232,15 +239,14 @@ def read_dissolution_file(path) -> dict:
             info['entries'].append(entry)
         for key, entries in seen.items():
             if len(entries) > 1:
-                info['problems'].append(f'"{entries[0]["name"]}" appears {len(entries)} times in the file (rows '
-                                        + ', '.join(str(e['row']) for e in entries) + '), so its values are not used.')
+                info['problems'].append(f'"{entries[0]["name"]}" is in the file {len(entries)} times (rows '
+                                        + ', '.join(str(e['row']) for e in entries) + '), so it was not filled in.')
                 for e in entries:
                     e['duplicate'] = True
         if not info['entries']:
-            info['problems'].append('The table was found, but no sample in it has a mass.')
+            info['problems'].append('The table contains no masses.')
         return info
-    info['problems'].append('No table with a sample column and a mass column (for example "Sample" and "Weight (g)") '
-                            'was found in the file.')
+    info['problems'].append('The file has no table with the columns "Sample" and "Mass (g)".')
     return info
 
 
@@ -275,23 +281,19 @@ def describe(info: dict, match: dict) -> str:
     """One paragraph for step 3: what was filled in from the file, and what was not."""
     name = info.get('file_name', 'the dissolution file')
     if not info.get('entries') and info.get('problems'):
-        return f'No values could be read from the dissolution file "{name}": ' + ' '.join(info['problems']) + \
-               ' Enter the values below.'
+        return f'Nothing was filled in from {name}. ' + ' '.join(info['problems'])
     parts = []
     n = len(match['by_sequence'])
     if n:
-        what = 'masses' if n != 1 else 'mass'
-        parts.append(f'From the dissolution file "{name}": the {what} of {n} sample{"s" if n != 1 else ""}')
+        parts.append(f'{n} sample{" was" if n == 1 else "s were"} filled in from {name}. Please check {"it" if n == 1 else "them"}.')
         if info.get('volume_ml') is not None:
-            parts[-1] += f' and the final volume {info["volume_ml"]:g} mL ("{info["volume_text"]}")'
-        parts[-1] += '.'
+            parts.append(f'The volume {info["volume_ml"]:g} mL comes from the text "{info["volume_text"]}".')
     else:
-        parts.append(f'No sample of this session was found in the dissolution file "{name}" (the names must be the same).')
-    if match['unmatched_samples']:
+        parts.append(f'Nothing was filled in from {name}, because none of its samples is in this session. The names must be the same.')
+    if n and match['unmatched_samples']:
         parts.append('Not in the file: ' + ', '.join(match['unmatched_samples']) + '.')
-    if match['unused_entries']:
-        parts.append('In the file but not measured in this session: ' +
-                     ', '.join(e['name'] for e in match['unused_entries']) + '.')
+    if n and match['unused_entries']:
+        parts.append('In the file, but not in this session: ' + ', '.join(e['name'] for e in match['unused_entries']) + '.')
     if info.get('problems'):
         parts.append(' '.join(info['problems']))
     return ' '.join(parts)

@@ -236,7 +236,7 @@ def with_common_value(rows: Sequence[PreparationRow], sequences, field_name: str
 
 
 # --------------------------------------------------------------------------
-# Bulk preparation tables (paste from Excel, CSV/TSV, or XLSX)
+# Tables with the preparation of the samples (CSV, TSV, text or Excel)
 # --------------------------------------------------------------------------
 
 _HEADERS = {
@@ -260,45 +260,57 @@ def _header_key(text):
 
 
 def _split_rows(text):
-    lines = [ln for ln in str(text).replace('\r\n', '\n').replace('\r', '\n').split('\n') if ln.strip()]
-    if not lines:
-        return []
-    delim = '\t' if '\t' in lines[0] else (';' if ';' in lines[0] else ',')
+    lines = str(text).replace('\r\n', '\n').replace('\r', '\n').split('\n')
+    first = '\n'.join([line for line in lines if line.strip()][:30])
+    delim = '\t' if '\t' in first else (';' if first.count(';') > first.count(',') else ',')
     return [[c.strip() for c in row] for row in csv.reader(io.StringIO('\n'.join(lines)), delimiter=delim)]
 
 
-def parse_preparation_table(source, project, *, decimal='dot', base=None):
+def _find_table(sheets):
+    """(rows from the headings on, row number of the headings) of the first sheet with a column for the sample."""
+    for rows in sheets:
+        for i, row in enumerate(rows[:30]):
+            known = [_HEADERS.get(_header_key(c)) or (_header_key(c) in _UNITLESS) for c in row if str(c).strip()]
+            if any(k in ('sample', 'sequence') for k in known) and sum(bool(k) for k in known) > 1:
+                return rows[i:], i + 1
+    rows = [row for row in (sheets[0] if sheets else []) if any(str(c).strip() for c in row)]
+    return rows, 1
+
+
+def parse_preparation_table(source, project, *, decimal='dot', base=None, unused=None):
     """Parse a preparation table and match it to this run's samples.
 
     ``base``: the rows to start from (default: the project's own), for example with the values of a dissolution
     file already filled in; a value in the table wins.
-    ``source``: pasted text (TSV from Excel, CSV or semicolon-separated) or a
+    ``unused``: a list that receives the headings Plasmatti does not know; without it, such a column is a problem.
+    ``source``: text (tab, comma or semicolon between the columns) or a
     path to .csv/.tsv/.txt/.xlsx/.xls. Columns are identified by explicit
     headers including units (Mass (g), Mass (mg), Volume (mL), Volume (L),
     Dilution, Moisture (%), Report name, Include). Rows are matched by
     ``Sequence`` or by an EXACT (case/space-insensitive) sample name that is
     unique in the run -- never by fuzzy matching. Blank cells leave values
-    unchanged. ``decimal`` is 'dot' or 'comma' and is applied strictly.
+    unchanged. ``decimal`` is 'dot' or 'comma' and is applied strictly; 'auto' finds it from the numbers in the table.
+    Rows above the headings are skipped.
 
     Returns (rows, problems): rows are complete PreparationRow drafts for the
     whole run with the table applied; nothing in ``project`` changes.
     """
-    if decimal not in ('dot', 'comma'):
-        raise ValueError('Choose the decimal separator: dot or comma.')
-    if isinstance(source, (str, Path)) and Path(str(source)).suffix.lower() in ('.xlsx', '.xls') and Path(str(source)).is_file():
-        pass
-        sh = tables.read_workbook(str(source))[0]
-        table = [[v if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v if v is not None else '').strip()
-                  for v in sh.shown_row(r)] for r in range(sh.nrows)]
-        table = [row for row in table if any(str(c).strip() for c in row)]
+    if decimal not in ('dot', 'comma', 'auto'):
+        raise ValueError('The decimal separator is "dot" or "comma".')
+    if isinstance(source, (str, Path)) and Path(str(source)).suffix.lower() in ('.xlsx', '.xlsm', '.xls') and Path(str(source)).is_file():
+        sheets = [[[v if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v if v is not None else '').strip()
+                    for v in sh.shown_row(r)] for r in range(sh.nrows)] for sh in tables.read_workbook(str(source))]
     else:
         text = Path(str(source)).read_text(encoding='utf-8-sig') if (isinstance(source, Path) or (
             isinstance(source, str) and '\n' not in source and Path(source).suffix.lower() in ('.csv', '.tsv', '.txt')
             and Path(source).is_file())) else str(source)
-        table = _split_rows(text)
+        sheets = [_split_rows(text)]
+    table, first_row = _find_table(sheets)
+    if decimal == 'auto':
+        decimal = importers.decimal_mark([c for row in table[1:] for c in row if isinstance(c, str) and c])[0]
     problems = []
     if len(table) < 2:
-        return [copy.deepcopy(r) for r in base] if base is not None else rows_from_project(project), ['The table needs a header row and at least one data row.']
+        return [copy.deepcopy(r) for r in base] if base is not None else rows_from_project(project), ['The file needs a row with headings, for example "Sample" and "Dilution", and one row for each sample.']
     header = table[0]
     columns = {}
     for idx, h in enumerate(header):
@@ -307,20 +319,24 @@ def parse_preparation_table(source, project, *, decimal='dot', base=None):
         key = _header_key(h)
         target = _HEADERS.get(key)
         if target is None and key in _UNITLESS:
-            problems.append(f'Column "{h}": state the unit, e.g. "Mass (g)" or "Volume (mL)".')
+            problems.append(f'Column "{h}" has no unit. Write ' + ('"Mass (g)" or "Mass (mg)".' if key in ('mass', 'weight') else
+                                                                '"Volume (mL)" or "Volume (L)".'))
             continue
         if target is None:
-            problems.append(f'Column "{h}" is not recognised (use Sequence or Sample, Report name, Include, Dilution, '
-                            'Mass (g), Volume (mL), Moisture (%)).')
+            if unused is None:
+                problems.append(f'Column "{h}" is unknown. The headings can be Sequence, Sample, Report name, Include, Dilution, '
+                                'Mass (g), Volume (mL) and Moisture (%).')
+            else:
+                unused.append(str(h))
             continue
         name, factor = (target, 1.0) if isinstance(target, str) else target
         if name in [c[0] for c in columns.values()]:
-            problems.append(f'Column for {name.replace("_", " ")} appears more than once.')
+            problems.append(f'Column "{h}" is in the table more than once.')
             continue
         columns[idx] = (name, factor)
     names = [c[0] for c in columns.values()]
     if 'sequence' not in names and 'sample' not in names:
-        problems.append('The table needs a Sequence column or a Sample column to identify rows.')
+        problems.append('The table has no column "Sample" with the names of the samples.')
     if problems:
         return [copy.deepcopy(r) for r in base] if base is not None else rows_from_project(project), problems
     samples = sample_assignments(project)
@@ -335,7 +351,7 @@ def parse_preparation_table(source, project, *, decimal='dot', base=None):
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return float(value)   # a numeric workbook cell: no text interpretation needed
         return importers.number(value, decimal=decimal)
-    for line_no, row in enumerate(table[1:], start=2):
+    for line_no, row in enumerate(table[1:], start=first_row + 1):
         cells = {columns[i][0]: (row[i] if i < len(row) else '', columns[i][1]) for i in columns}
         cells = {k: (v if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v).strip(), f)
                  for k, (v, f) in cells.items()}
@@ -350,7 +366,7 @@ def parse_preparation_table(source, project, *, decimal='dot', base=None):
                 problems.append(f'Row {line_no}: sequence "{cells["sequence"][0]}" is not a whole number.')
                 continue
             if seq not in drafts:
-                problems.append(f'Row {line_no}: sequence {seq} is not a research sample in this run.')
+                problems.append(f'Row {line_no}: sequence {seq} is not a sample in this session.')
                 continue
             if 'sample' in cells and cells['sample'][0]:
                 a = project.assignments[seq]
@@ -360,19 +376,19 @@ def parse_preparation_table(source, project, *, decimal='dot', base=None):
         elif 'sample' in cells and cells['sample'][0]:
             hits = by_name.get(importers.normalized_name(cells['sample'][0]), set())
             if not hits:
-                problems.append(f'Row {line_no}: no sample named "{cells["sample"][0]}" in this run (names must match exactly).')
+                problems.append(f'Row {line_no}: the sample "{cells["sample"][0]}" is not in this session. The names must be exactly the same.')
                 continue
             if len(hits) > 1:
                 problems.append(f'Row {line_no}: {len(hits)} measurements are named "{cells["sample"][0]}" '
-                                f'(sequences {", ".join(map(str, sorted(hits)))}); add a Sequence column.')
+                                f'(measurements {", ".join(map(str, sorted(hits)))}). Add a column "Sequence" with the number of the measurement.')
                 continue
             seq = next(iter(hits))
         else:
             if any(v for v, _ in cells.values()):
-                problems.append(f'Row {line_no}: no sequence or sample name.')
+                problems.append(f'Row {line_no}: the name of the sample is missing.')
             continue
         if seq in touched:
-            problems.append(f'Row {line_no}: sequence {seq} appears more than once in the table.')
+            problems.append(f'Row {line_no}: "{project.assignments[seq].sample_id}" is in the table more than once.')
             continue
         touched.add(seq)
         draft = drafts[seq]
@@ -388,45 +404,12 @@ def parse_preparation_table(source, project, *, decimal='dot', base=None):
                 elif t in ('no', 'n', 'false', '0', 'exclude', 'ei'):
                     draft.report = False
                 else:
-                    problems.append(f'Row {line_no}: Include must be yes or no, not "{text}".')
+                    problems.append(f'Row {line_no}: "Include" must be yes or no, not "{text}".')
             else:
                 try:
                     setattr(draft, name, num(text, name) * factor)
-                except (ValueError, TypeError) as exc:
-                    problems.append(f'Row {line_no}: {name.replace("_", " ")} "{text}": {exc}')
+                except (ValueError, TypeError):
+                    problems.append(f'Row {line_no}: "{text}" is not a clear number.')
     if not touched and not problems:
-        problems.append('No table row matched a sample of this run.')
+        problems.append('None of the samples in the table is in this session.')
     return [drafts[k] for k in sorted(drafts)], problems
-
-
-# --------------------------------------------------------------------------
-# Packaged preparation record for the bundled real demo
-# --------------------------------------------------------------------------
-
-def apply_demo_preparation(project, folder):
-    """Apply PREPARATION.json shipped with the bundled demo, ONLY if the demo
-    files are byte-identical to those the record was written for."""
-    folder = Path(folder)
-    meta_path = folder / 'PREPARATION.json'
-    if not meta_path.is_file():
-        return False
-    meta = json.loads(meta_path.read_text(encoding='utf-8'))
-    if meta.get('schema') != 'plasmati-demo-preparation-1':
-        raise ValueError('Unknown demo preparation record.')
-    for name, sha in meta.get('applies_to', {}).items():
-        if core.checksum(str(folder / name)) != sha:
-            raise ValueError(f'Demo preparation record does not belong to this {name}; not applied.')
-    current = {r.sequence: r for r in rows_from_project(project)}
-    rows = []
-    for item in meta['samples']:
-        row = current.get(int(item['sequence']))
-        if row is None:
-            raise ValueError('Demo preparation record refers to an unknown sample.')
-        row.dilution = float(item['dilution'])
-        rows.append(row)
-    apply_preparation(project, meta['sample_type'], rows,
-                      source='Packaged demo preparation record (PREPARATION.json)',
-                      reporting_basis=meta.get('reporting_basis', 'as_weighed'),
-                      sample_type_source='Packaged demo record: ' + meta.get('sample_type_evidence', ''),
-                      reason='Bundled real-demo metadata, bound to the demo files by SHA-256.')
-    return True

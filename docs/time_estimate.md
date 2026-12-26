@@ -9,7 +9,7 @@ times.
 | Operation | Assumed time |
 |---|---|
 | Organize the files | 30 min per session |
-| Standards, blanks and emission lines | 1 min per element |
+| Standards, blanks and wavelengths | 1 min per element |
 | Sample information | 15 s per sample |
 | Evaluation and reporting | 3 to 10 s per result |
 | Final checks | 30 min per session |
@@ -21,7 +21,7 @@ The number of results is the number of samples multiplied by the number of eleme
 | Operation | 86 samples, 6 elements (516 results) | 85 samples, 48 elements (4,080 results) |
 |---|---:|---:|
 | Organize the files | 30 min | 30 min |
-| Standards, blanks and emission lines | 6 min | 48 min |
+| Standards, blanks and wavelengths | 6 min | 48 min |
 | Sample information | 21.5 min | 21.3 min |
 | Evaluation and reporting, 3 s per result | 25.8 min | 204 min |
 | Evaluation and reporting, 10 s per result | 86 min | 680 min |

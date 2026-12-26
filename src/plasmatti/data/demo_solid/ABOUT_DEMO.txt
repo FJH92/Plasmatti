@@ -1,20 +1,33 @@
-DEMO DATA - INVENTED, NOT REAL MEASUREMENTS
+SOLID DEMO - INVENTED DATA, NOT REAL MEASUREMENTS
 
-The solid-sample demo. The measurements are the same invented ones as in the liquid demo; here they are
-treated as digests of solid samples (0.25 to 0.5 g, digested and made up to 50 ml). No value comes from a
-real sample or laboratory.
+This session was invented to try Plasmatti. No number comes from a real sample, but the concentrations are
+close to typical values for such materials.
 
-The folder holds what a real solid session holds:
-- the measurement file ("replicates as csv"), in the PerkinElmer Optima layout;
-- the autosampler file, which gives the sample names (the digestion blanks are "Blank 1" and "Blank 2");
-- the dissolution file, a weighing sheet with a sample column and "Weight (g)", the final
-  volume once above the table ("to 50 ml"), and "xxx" for the blank, which has no mass.
+Files
+  Digested samples.csv    The measurements, in Plasmatti's own table format (see README.md).
+  Dissolution file.csv    The mass and the moisture of each sample, and the volume (50 mL).
 
-What to look for:
-- Step 1: the dissolution file is found next to the measurements.
-- Step 3: the masses and the volume are filled in from the dissolution file, each with its source
-  ("dissolution file, row N"); "Fish meal 1:10" and "Seaweed 1:10" find their masses under "Fish meal" and
-  "Seaweed", and the dilution 10 is taken from the name.
-- Results: mg/kg of the sample (result = C x volume / mass x dilution) next to the mg/L of the digest; the limit
-  of each sample is LOQ x volume / mass x dilution, so Garden soil and Lake sediment (0.25 g) have twice the
-  limit of the 0.5 g samples.
+The session
+  Six solid samples were dissolved in acid and filled up to 50 mL. Four of the solutions were also diluted
+  1:20 and measured again. A blank and two standards (1 and 20 mg/L) were measured before and after the
+  samples.
+
+What you can look at
+- Step 3: Plasmatti fills in the masses, the volume and the dilutions. "Fish meal 1:20" gets the mass of
+  "Fish meal".
+- Two dilutions of one sample: the recommended one is marked with a star. The undiluted solutions of
+  Spinach leaves, Garden soil, Lake sediment and Fish meal are above the highest standard for some elements.
+- Rice, Zn: one replicate is 11 % too high, and Grubbs' test removes it.
+- The limits: each sample has its own limit, because the masses are different.
+- Dry basis: in Step 3, you can also calculate the results for the dry sample.
+
+Invented values (mg/kg of the sample as weighed)
+                     Ca      Cu      Fe       K      Mg      Na      Pb      Zn
+  Spinach leaves  15100    12.0     268   28800    8850   18100    0.21    81.5
+  Wheat flour       188    2.05    14.2    1320     402     6.5    0.02    11.7
+  Rice              108    2.40     7.4    1270     555     6.8    0.01    19.3
+  Garden soil      8100    24.6   21900    3050    5020     246    31.0    91.0
+  Lake sediment   12200    39.5   34800    4480    8460     405    54.0     178
+  Fish meal       37800     8.1     252    9450    2280   10400    0.30    90.5
+
+The limits of the demo are examples. They are not valid for your instrument.

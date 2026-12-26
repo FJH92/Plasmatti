@@ -19,6 +19,7 @@ from . import spectra
 from . import importers
 from . import preparation
 from . import dissolution_files
+from . import wording
 
 
 # Automatic identification with exception-only review.
@@ -54,7 +55,7 @@ def library():
 
 
 def normalized(text):
-    """Text with Unicode normalised, spaces collapsed and case folded, for comparing names."""
+    """Text with Unicode normalized, spaces collapsed and case folded, for comparing names."""
     text = unicodedata.normalize('NFKC', str(text))
     return re.sub(r'\s+', ' ', text).strip().casefold()
 
@@ -77,7 +78,7 @@ def grouped_readings(project):
 
 
 def _signature_v1(project):
-    """Earlier development algorithm, kept ONLY to recognise decisions saved by development builds."""
+    """Earlier development algorithm, kept ONLY to recognize decisions saved by development builds."""
     return digest({'records': [asdict(r) for r in sorted(
         project.readings, key=lambda r: (r.sequence, r.channel))],
         'sources': project.source_manifest})
@@ -146,9 +147,9 @@ def valid_scope(scope):
 
 def validate_standard(assignment):
     """Check a standard's concentration, elements and multipliers; raise ValueError with a message if one is wrong."""
-    core.finite_positive(assignment.standard_level, 'Prepared standard concentration')
+    core.finite_positive(assignment.standard_level, 'The concentration of the standard')
     if not valid_scope(assignment.standard_element):
-        raise ValueError('Enter the verified standard elements (for example Ca,Fe).')
+        raise ValueError('Enter the elements of this standard, for example Ca and Fe.')
     for element, factor in assignment.standard_multipliers.items():
         if element not in ELEMENTS:
             raise ValueError('Unknown element in standard multipliers: ' + element)
@@ -476,27 +477,11 @@ def _view_question(project, item):
     el, wl = col['element'], col['wavelength']
     label = project.settings.method
     name = f'{el} {col["source_label"]}'
-    lines = [f'Is the "{name}" column in the limits file of "{label}" axial or radial?',
-             f'The limits file of this method has a column "{name}" that does not say axial or radial. '
-             f'Its limit is {col["dl_mg_l"]:g} mg/L ({col["dl_mg_kg"]:g} mg/kg).']
-    if item['open']:
-        lines.append(f'Your files measured {" and ".join(item["open"])}, and the method has no limit for '
-                     f'{"it" if len(item["open"]) == 1 else "them"}.')
-    open_txt = ' and '.join(item['open']) or 'the measured wavelength'
-    for view in ('axial', 'radial'):
-        target = f'{el} {wl} {view}'
-        if target in item['open']:
-            lines.append(f'If you answer {view.capitalize()}: Plasmatti uses this limit for {target}. '
-                         f'{target} then has priority {col["preference_order"]} in the method, like the other '
-                         f'{el} wavelengths, and can be chosen for the {el} result.')
-        elif target in project.channels:
-            lines.append(f'If you answer {view.capitalize()}: the method already has its own limit for {target}, '
-                         f'so this column is not used, and {open_txt} stays without a limit.')
-        else:
-            lines.append(f'If you answer {view.capitalize()}: {target} was not measured, so this column is not used, '
-                         f'and {open_txt} stays without a limit.')
-    lines.append(f'If you answer "I don\'t know": the column is not used, and {open_txt} stays without a limit. '
-                 'Plasmatti does not guess.')
+    measured = wording.names(item['open']) if item['open'] else 'the measured wavelength'
+    lines = [f'Does the limit of {name} belong to axial or radial?',
+             f'The table of the method "{label}" gives {col["dl_mg_l"]:g} mg/L for {name}, but it does not say axial or radial. '
+             f'This session contains {measured}, without another limit.',
+             'Plasmatti uses the limit only for the direction that you choose. If you do not know it, the limit is not used.']
     return '\n'.join(lines)
 
 
@@ -533,18 +518,41 @@ def acknowledge_blocks(project, token, reason='Blocks of samples checked.'):
     project.decision_log.append(dict(event))
 
 
-def _blocks_question(project, blocks):
-    lines = []
+def design_token(project, key):
+    """Identifies the design of the run as it is now (the type of every solution); an answer is valid only for it."""
+    return digest([key] + [[a.sequence, a.role, a.standard_level if a.role == 'Standard' else None,
+                            a.standard_element if a.role == 'Standard' else '']
+                           for a in sorted(project.assignments.values(), key=lambda a: a.sequence)])
+
+
+def acknowledge_design(project, key, token, reason='Confirmed by the user.'):
+    """The analyst confirmed an unusual design of the run (one sample blank, standards on one side, an element without
+    a standard)."""
+    state = state_for(project)
+    state.setdefault('design_acknowledgements', {})[key] = token
+    event = {'action': 'run_design_confirmed', 'time': core.utc_now(), 'key': key, 'token': token, 'reason': reason}
+    state['events'].append(event)
+    project.decision_log.append(dict(event))
+
+
+def block_rows(project, blocks):
+    """The table of the question about blocks: [block, blank before, samples, blank after]."""
+    a = project.assignments
+    rows = []
     for i, b in enumerate(blocks, 1):
-        a = project.assignments
-        names = ', '.join(a[q].sample_id for q in b['samples'])
-        lines.append(f'Block {i}: {names} (sample blanks: "{a[b["before"]].sample_id}" ({where_measured(a, b["before"])}) and '
-                     f'"{a[b["after"]].sample_id}" ({where_measured(a, b["after"])}))')
+        names = [a[q].sample_id for q in b['samples']]
+        what = names[0] if len(names) == 1 else f'{names[0]} to {names[-1]}'
+        rows.append([str(i), f'{a[b["before"]].sample_id} (measurement {b["before"]})',
+                     f'{what} ({len(names)} sample{"" if len(names) == 1 else "s"})',
+                     f'{a[b["after"]].sample_id} (measurement {b["after"]})'])
+    return rows
+
+
+def _blocks_question(project, blocks):
     return (f'Were the samples measured in {len(blocks)} blocks?\n'
-            f'Plasmatti found {len(blocks)} blocks of samples, each between its own two sample blanks:\n'
-            + '\n'.join(lines) +
-            '\nEach block is corrected with its own two blanks. If one of these "blanks" is really a rinse, '
-            'answer No and correct its role.')
+            'A block is a group of samples between two sample blanks. Plasmatti corrects each block with its own two blanks.\n'
+            + '\n'.join(f'Block {n}: {before}, {what}, {after}' for n, before, what, after in block_rows(project, blocks)) +
+            '\nIf one of these blanks is something else, for example a rinse, click No and change it.')
 
 
 def acknowledge_source(project, token, reason='Main measurement file kept; discrepancy reviewed.'):
@@ -596,7 +604,7 @@ def identify(project, lib=None, state=None):
             reading = groups[sequence][0]
             assignment.sample_id = reading.sample_id
             kind, level, scope, factors, evidence = classify_label(reading.sample_id, lib)
-            if (project.source_comparison or {}).get('export_profile') and core.DRIFT_NAME_RE.match(reading.sample_id):
+            if core.DRIFT_NAME_RE.match(reading.sample_id) and not (kind == 'Standard' and scope not in ('', '?')):
                 kind, level, scope, factors = 'Drift solution', 1.0, '', {}
                 evidence = 'Named as a drift solution (a solution measured again through the run to follow the drift)'
             if exported and kind == 'Standard':
@@ -658,7 +666,7 @@ def identify(project, lib=None, state=None):
             a.scope_source = 'Unique acid preceding the ' + side + ' standard region'
         elif potential:
             for sequence in potential:
-                unresolved[sequence] = 'Which acid solution is the standard blank?\nBefore these standards there is more than one acid solution. One of them is the standard blank; the others are rinses.\nPlasmatti uses the standard blank to correct the standards, so it must know which one it is.\nChoose the role of this solution: standard blank, or rinse (ignored).'
+                unresolved[sequence] = 'Is this the blank of the standards?\nThere is more than one acid solution before the standards. One of them is the blank of the standards, and the others are rinses.\nChoose "Standard blank" for the right one and "Do not use" for a rinse.'
         for sequence in acids:
             a = project.assignments[sequence]
             if a.role in ('Standard blank', 'Sample blank', 'Both blanks') or sequence in unresolved:
@@ -670,9 +678,8 @@ def identify(project, lib=None, state=None):
             if cleanup:
                 a.scope_source = 'Cleanup acid after the ' + side + ' standard region'
             else:
-                unresolved[sequence] = 'What is this acid solution: a blank, a rinse or something else?\nPlasmatti found an acid solution, but its place in the order of the measurements does not show what it was used for.\nChoose its role. A rinse is ignored in the calculation.'
-    if (project.source_comparison or {}).get('export_profile'):
-        _blanks_before_standard_groups(project, state)
+                unresolved[sequence] = 'Is this acid solution a blank or a rinse?\nIts place in the session does not show what it was used for.\nChoose its type. For a rinse, choose "Do not use".'
+    _blanks_before_standard_groups(project, state)
     blocks = sample_blocks(project.assignments)
     for sequence in acids:
         if first <= sequence <= last and str(sequence) not in state['overrides']:
@@ -684,12 +691,12 @@ def identify(project, lib=None, state=None):
                 a.role = 'Ignore'
                 a.scope_source = BETWEEN_BLOCKS_SOURCE
                 continue
-            unresolved[sequence] = 'What is this acid solution: a blank, a rinse or something else?\nIt was measured between the samples. Plasmatti does not decide on its own what an acid solution between samples is.\nChoose its role. A rinse is ignored in the calculation.'
+            unresolved[sequence] = 'Is this acid solution a blank or a rinse?\nIt was measured between the samples.\nChoose its type. For a rinse, choose "Do not use".'
     return unresolved
 
 
 def _blanks_before_standard_groups(project, state):
-    """Exports of other instruments: runs often measure one blank, then the standards, then the samples, and repeat
+    """Runs often measure one blank, then the standards, then the samples, and repeat
     this (for example every 25 samples). The blank just before a group of standards then serves both the standards
     and the samples next to it. Used only where a group of standards has no standard blank of its own; an answer
     already given wins."""
@@ -720,11 +727,11 @@ def _blanks_before_standard_groups(project, state):
                 break
             if a.role == 'Sample blank' and str(a.sequence) not in state['overrides']:
                 a.role = 'Both blanks'
-                a.scope_source = ('The blank just before these standards (and next to the samples): it serves both the '
-                                  'standards and the samples')
+                a.scope_source = SHARED_BLANK_SOURCE + ' (and next to the samples): it serves both the standards and the samples'
                 break
 
 
+SHARED_BLANK_SOURCE = 'The blank just before these standards'
 RINSE_SOURCE = 'Rinse between the samples'
 BETWEEN_BLOCKS_SOURCE = ('Acid between two blocks of samples: not used (each block is corrected with the sample '
                          'blanks just before and just after it)')
@@ -783,12 +790,12 @@ def _final_acid_after_standards(project, last, state):
 
 
 def _acid_sample_blanks(project, acids, first, last, state):
-    """When no measurement is labelled as a blank:
+    """When no measurement is labeled as a blank:
     the sample blank is the acid (HNO3 1.5 %) measured just before the first sample and the
     acid measured just after the last sample. The acid after the samples also serves as the
     standard blank of the standards that follow it. An acid between the samples is a rinse
     after very high samples and is not used in the calculation.
-    Applied only when no measurement is labelled or answered as a sample blank, and only
+    Applied only when no measurement is labeled or answered as a sample blank, and only
     when exactly one acid stands in each gap; anything else is still asked."""
     roles = {a.sequence: a.role for a in project.assignments.values()}
     if any(r in ('Sample blank', 'Both blanks') for r in roles.values()):
@@ -802,13 +809,13 @@ def _acid_sample_blanks(project, acids, first, last, state):
     if len(gap_before) != 1 or len(gap_after) != 1 or gap_before[0] not in free or gap_after[0] not in free:
         return
     a = project.assignments[gap_before[0]]
-    a.role, a.scope_source = 'Sample blank', 'Acid just before the first sample: the sample blank (no measurement is labelled as a blank)'
+    a.role, a.scope_source = 'Sample blank', 'Acid just before the first sample: the sample blank (no measurement is labeled as a blank)'
     a = project.assignments[gap_after[0]]
     if after_others:
         a.role = 'Both blanks'
         a.scope_source = 'Acid just after the last sample: the sample blank, and the standard blank of the standards after it'
     else:
-        a.role, a.scope_source = 'Sample blank', 'Acid just after the last sample: the sample blank (no measurement is labelled as a blank)'
+        a.role, a.scope_source = 'Sample blank', 'Acid just after the last sample: the sample blank (no measurement is labeled as a blank)'
     for s in free:
         if first < s < last:
             a = project.assignments[s]
@@ -825,23 +832,58 @@ def _standards_summary(project, unresolved):
 
 
 def _plain_row(text):
-    """Plain-language question (headline) and details for an identification problem."""
-    if text.startswith('Unrecognized standard'):
-        return ('What does this standard contain?\n'
-                'Plasmatti could not find this standard in its library, so it does not know which elements it contains or their concentration.\n'
-                'Enter the elements and their concentration. Plasmatti needs them to correct the results.')
+    """The question (first line) and its explanation for a solution that Plasmatti could not recognize."""
+    if text.startswith(('Unrecognized standard', 'QC-like label')):
+        return ('What is this solution?\n'
+                'The name looks like a standard or a control solution, but the file does not say what it contains.\n'
+                'Choose what it is. If it is a standard, enter its elements and concentrations.')
+    if text.startswith('Its name looks like a standard'):
+        return ('What is this solution?\n'
+                'The name looks like a standard, but the file gives no concentrations for it.\n'
+                'Choose what it is. If it is a standard, enter its elements and concentrations.')
     if 'documented standard group' in text:
         names = text.split(':', 1)[-1].strip()
         return ('Which standard is this?\n'
-                f'The name fits more than one known standard: {names}.\n'
-                'Choose the one that was used. Its composition is then used to correct the results.')
+                f'The name fits more than one of your saved standards: {names}.\n'
+                'Choose the right one.')
     if text.startswith('Ambiguous prepared level'):
-        return ('What is the concentration of this standard?\n' + text)
-    if text.startswith('QC-like label'):
-        return ('What is this solution?\n'
-                'It looks like a quality-control solution, but its name does not tell what it contains or what it was used for.\n'
-                'Choose its role and, for a standard, enter what it contains.')
+        return ('What is the concentration of this standard?\n'
+                'The name does not show it clearly.\n'
+                'Enter the concentration of each element.')
     return text
+
+
+def how_recognized(project, a):
+    """How Plasmatti knows what a solution is, in a few words for the list of all measurements."""
+    source = a.scope_source or ''
+    if str(a.sequence) in (state_for(project).get('overrides') or {}) or source.startswith('Analyst'):
+        return 'You chose it'
+    if source.startswith('Standard concentrations given'):
+        return 'The file gives its concentrations'
+    if source.startswith(('Unique acid', 'Cleanup acid', 'Acid just', 'Last acid', 'The blank just', RINSE_SOURCE, BETWEEN_BLOCKS_SOURCE)):
+        return 'By its place in the session'
+    if a.role == 'Sample':
+        return 'It has no blank or standard name'
+    return 'By its name' if a.role in core.ROLES else 'Not recognized'
+
+
+def question_with_name(project, sequence, text):
+    """'What is this solution?' with the name and the place of the solution: 'What is "Std 1"? (measurement 2, tray
+    position 2)'."""
+    head, _, rest = text.partition('\n')
+    a = project.assignments[sequence]
+    place = f'measurement {sequence}' + (f', tray position {a.position}' if a.position is not None else '')
+    name = f'"{a.sample_id}"'
+    for old in ('this solution', 'this acid solution', 'this standard', 'this sample'):
+        if old in head:
+            head = head.replace(old, name if old != 'this standard' else f'the standard {name}', 1)
+            break
+    else:
+        if head.startswith('Which standard is this'):
+            head = f'Which standard is {name}?'
+        elif head.startswith('Is this the blank'):
+            head = f'Is {name} the blank of the standards?'
+    return f'{head} ({place})' + ('\n' + rest if rest else '')
 
 
 def _method_question(project, outcome):
@@ -849,55 +891,27 @@ def _method_question(project, outcome):
     label = project.settings.method or outcome.get('label', '')
     if status == 'REVIEW_APPLIED':
         missing = [ch for ch in project.channels if _undefined(project.channels[ch])]
-        views = {ch: item for item in view_columns(project) for ch in item['open']}
         hints = outcome.get('hints') or []
-        lines = [f'Was "{label}" the method used?']
-        if hints:
-            lines.append(f'Plasmatti found "{hints[0]}" in the names of your files, so this is probably the right method.')
-        else:
-            lines.append('The wavelengths in your files fit this method best, so this is probably the right method.')
-        n = len(missing)
-        if n:
-            lines.append(f'But the instrument measured {n} wavelength{"" if n == 1 else "s"} that '
-                         f'{"is" if n == 1 else "are"} not in this method\'s list of wavelengths and limits:')
-            for ch in missing:
-                if ch in views:
-                    name = f'{views[ch]["column"]["element"]} {views[ch]["column"]["source_label"]}'
-                    lines.append(f'\u2022  {ch}: the method\'s limits file has a column "{name}" but does not say whether '
-                                 'it is axial or radial, so Plasmatti did not use it. The next question asks about it.')
-                else:
-                    lines.append(f'\u2022  {ch}: not in this method.')
-            for ch in missing:
-                el = ch.split()[0]
-                others = [c for c in project.channels if c.split()[0] == el and c != ch
-                          and not _undefined(project.channels[c]) and project.channels[c].enabled]
-                if others:
-                    names = sorted(others)
-                    joined = names[0] if len(names) == 1 else ', '.join(names[:-1]) + ' and ' + names[-1]
-                    lines.append(f'{el} is also measured at {joined}, which '
-                                 f'{"is" if len(others) == 1 else "are"} in the method, so the {el} result normally uses '
-                                 f'{"that wavelength" if len(others) == 1 else "one of those"}.')
-                else:
-                    lines.append(f'{el} has no other wavelength in this method, so the {el} result uses {ch}.')
-            lines.append('If you answer Yes: Plasmatti calculates all results with this method. A wavelength that is not '
-                         'in the method is used only when its element has no other usable wavelength. Such a result is '
-                         'marked "no reporting limit", because Plasmatti has no limit for it and does not guess one.')
-        else:
-            lines.append('Every measured wavelength now has a limit in this method.')
-            lines.append('If you answer Yes: all results are calculated with this method.')
-        lines.append('If you answer No: you choose the correct method from the list.')
+        lines = [f'Was "{label}" the method used?',
+                 f'Plasmatti found "{hints[0]}" in the names of your files.' if hints else
+                 'The wavelengths of this session fit this method best.']
+        if missing:
+            lines.append(f'{wording.names(missing)} {"is" if len(missing) == 1 else "are"} not in this method, so '
+                         f'{"it has" if len(missing) == 1 else "they have"} no limit. Plasmatti uses '
+                         f'{"it" if len(missing) == 1 else "them"} only if the element has no other usable wavelength.')
+        lines.append('If this is the wrong method, click No and choose another one.')
         return '\n'.join(lines)
     if status == 'REVIEW' and outcome.get('candidates'):
         cands = sorted(outcome['candidates'][:3], key=lambda c: (len(c.get('unmatched_measured_channels') or []), -c.get('jaccard', 0)))
         lines = '; '.join(f'{c["label"]} ({c["matched_channels"]} of {c["measured_channels"]} measured wavelengths)' for c in cands)
-        return ('Several methods fit these files. Which one was used?\n'
-                'The wavelengths in your files fit more than one method, and the file names do not say which method was used.\n'
-                f'Closest methods: {lines}.\n'
-                'Check the method name in the instrument software or in your records, then choose it from the list.')
+        return ('Which method was used?\n'
+                'More than one method fits the wavelengths of this session.\n'
+                f'The closest methods are {lines}.\n'
+                'Choose the right method from the list.')
     if status in ('UNRESOLVED', 'REVIEW'):
         return ('Which method was used?\n'
-                'Plasmatti could not find a method in its library that fits the wavelengths in your files.\n'
-                'Choose the method from the list, or import your own method table.')
+                'None of the saved methods fits the wavelengths of this session.\n'
+                'Choose the method from the list, or add your own table with limits.')
     return outcome.get('message') or 'Which method was used?\nChoose the method, or confirm it.'
 
 
@@ -924,18 +938,18 @@ def inspect_run(project):
                   'blocks_token': blocks_token(project)}
         state['last_check'] = copy.deepcopy(report)
         return report
-    if state.get('legacy_pending'):
-        add('legacy', 'Keep the roles saved in this older project?\nThis project was saved by a development version of Plasmatti. It contains the roles (sample, blank, standard, rinse) chosen at that time.\n"Yes, keep these roles": Plasmatti keeps them and continues.\n"No": the identification list opens, so you can check the roles first.')
-        return finish()
+    if state.get('legacy_pending'):          # a project without recorded answers: its saved types are kept
+        keep_legacy_assignments(project)
+        state = state_for(project)
     if not groups:
-        add('input', 'No measurements were imported.\nPlasmatti found no readable measurements in the chosen files.\nGo back to Step 1, choose the files of one session and import them again.')
+        add('input', 'Plasmatti found no measurements in this file.\nGo back to Step 1 and choose the results file of one measurement session.')
     if set(groups) != set(project.assignments):
-        add('input', 'The saved roles do not match the measurements.\nThe project file and the measurement files do not belong together.\nGo back to Step 1 and import the files again.')
+        add('input', 'The project and the measurement file do not belong together.\nGo back to Step 1 and open the project again, or add the right measurement file.')
     for sequence, records in groups.items():
         if len({(r.position, r.sample_id) for r in records}) != 1:
-            add('input', f'Measurement {sequence} has two different identities in the files.\nThe files you imported do not agree about this measurement. They may come from different sessions.\nGo back to Step 1 and import the files of one session only.')
+            add('input', f'Measurement {sequence} has two different names in your files.\nThe files probably come from two sessions.\nGo back to Step 1 and add only the files of one session.')
         if len({r.channel for r in records}) != len(records):
-            add('input', f'Measurement {sequence} has the same wavelength twice.\nThis happens when exports are combined into one file.\nGo back to Step 1 and import the original files of one session.')
+            add('input', f'Measurement {sequence} has the same wavelength twice.\nThis happens when two sessions were put together in one file.\nGo back to Step 1 and add the original file of one session.')
     if issues:
         return finish()
     unknown = identify(project, lib, state)
@@ -951,14 +965,14 @@ def inspect_run(project):
         mapped = {r.mapped_sample_id for r in records if r.mapped_sample_id}
         confirmed = str(sequence) in state['overrides']
         if len(mapped) > 1:
-            add('input', f'Measurement {sequence} has two different names in the autosampler file.\nPlasmatti cannot tell which name is correct.\nCorrect the autosampler file, then go back to Step 1 and import it again.')
+            add('input', f'Measurement {sequence} has two different names in the autosampler file.\nPlasmatti cannot know which name is correct.\nCorrect the autosampler file, and add it again in Step 1.')
         elif not confirmed:
             if mapped and not equivalent_identity(reading.sample_id, next(iter(mapped)), lib):
-                row_problems[sequence].append(f'Which name is correct: "{reading.sample_id}" (instrument) or "{next(iter(mapped))}" (autosampler file)?\nThe instrument file and the autosampler file give different names for the same measurement.\nChoose the correct name. It is the name shown in the results.')
+                row_problems[sequence].append(f'Which name is correct, "{reading.sample_id}" or "{next(iter(mapped))}"?\nThe first name comes from the measurement file, and the second one from the autosampler file.\nChoose the correct name. Plasmatti shows it in the results.')
             elif not mapped and assignment.role == 'Sample' and not no_map_supplied:
-                row_problems[sequence].append('What is the name of this sample?\nThis measurement is not in the autosampler file, so Plasmatti cannot check its name.\nConfirm the name shown, or go back to Step 1 and add the matching autosampler file.')
+                row_problems[sequence].append('What is the name of this sample?\nThis measurement is not in the autosampler file.\nCheck the name, or go back to Step 1 and add the right autosampler file.')
         if assignment.role not in core.ROLES:
-            row_problems[sequence].append('What is this measurement: a sample, a blank or a standard?\nPlasmatti could not tell its role from its name or its place in the order of the measurements.\nChoose its role.')
+            row_problems[sequence].append('What is this solution?\nPlasmatti cannot see from its name if it is a sample, a blank or a standard.\nChoose its type.')
         if assignment.role == 'Standard' and sequence not in unknown:
             try:
                 validate_standard(assignment)
@@ -981,33 +995,45 @@ def inspect_run(project):
             continue
         labels = sorted({project.assignments[s].sample_id for s in seqs})
         written = re.search(re.escape(family), labels[0], re.I)      # the name as the instrument file writes it
-        add('standard_group', f'What does the standard "{written[0] if written else family}" contain?\nPlasmatti could not find this standard in its library, so it does not know which elements it contains or their concentration.\n'
-            f'It was measured {len(seqs)} times: ' + ', '.join(labels) + '.\nEnter the elements and their concentration once. Plasmatti uses them for all these measurements.', seqs)
+        counts = Counter(project.assignments[q].sample_id for q in seqs)
+        what = [f'{name} ({n} time{"" if n == 1 else "s"})' for name, n in counts.items()]
+        what = what[0] if len(what) == 1 else ', '.join(what[:-1]) + ' and ' + what[-1]
+        add('standard_group', f'What does the standard "{written[0] if written else family}" contain?\n'
+            'The file does not say which elements this standard contains.\n'
+            f'It was measured {len(seqs)} times: {what}.\n'
+            f'Enter the elements and their concentrations once. Plasmatti uses them for all {len(seqs)} measurements.', seqs)
     for sequence, messages in sorted(singles.items()):
-        add('row', '\n'.join(messages), [sequence])
+        add('row', '\n'.join([question_with_name(project, sequence, messages[0])] + messages[1:]), [sequence])
     if not row_problems:
         assignments = list(project.assignments.values())
-        vendor_export = bool((project.source_comparison or {}).get('export_profile'))
-        drift_run = vendor_export and any(a.role == 'Drift solution' for a in assignments)
+        drift_run = any(a.role == 'Drift solution' for a in assignments)
         samples = sorted(a.sequence for a in assignments if a.role == 'Sample')
         blanks = sorted(a.sequence for a in assignments if a.role in ('Sample blank', 'Both blanks'))
+        accepted = state.get('design_acknowledgements') or {}
+
+        def ask(key, message, sequences=()):
+            """A question about the design of the run, until the analyst has confirmed it for these measurements."""
+            token = design_token(project, key)
+            if accepted.get(key) != token:
+                add('design', message, sequences, key=key, token=token)
         if not samples:
-            add('structure', 'No samples were found.\nEvery measurement was identified as a blank, a standard or a rinse.\nCheck the roles with the Identification button, or go back to Step 1 and choose the right files.', list(project.assignments))
-        elif len(blanks) == 1 and vendor_export:
-            pass        # one blank (for example at the start): used for all samples, without interpolation
-        elif len(blanks) < 2:
-            add('structure', 'A session needs two sample blanks: one before and one after the samples.\nPlasmatti uses these two blanks to correct the samples. A rinse cannot replace a missing blank.\nCheck the roles with the Identification button, or go back to Step 1 and import the complete session.',
+            add('structure', 'There are no samples in this session.\nPlasmatti recognized every solution as a blank, a standard or a rinse.\nIf this is wrong, click "Change a measurement". Otherwise, go back to Step 1 and choose another file.', list(project.assignments))
+        elif not blanks:
+            add('structure', 'There is no sample blank.\nPlasmatti subtracts the sample blank from the samples, so it needs at least one.\nIf one of the solutions is the sample blank, click "Change a measurement". Otherwise, go back to Step 1 and add the complete session.',
                 [a.sequence for a in assignments if a.role != 'Standard'])
+        elif len(blanks) == 1:
+            ask('one_blank', 'Plasmatti found only one sample blank. Is this correct?\nUsually there is one before and one after the samples. With one blank, Plasmatti subtracts the same value from every sample and cannot correct changes during the run.', blanks)
         else:
             outside = [s for s in samples if not (blanks[0] < s < blanks[-1])]
-            if outside and not vendor_export:
-                add('structure', 'Some samples have no sample blank before or after them.\nEvery block of samples needs a sample blank just before its first sample and one just after its last sample.\nCheck the roles with the Identification button, or go back to Step 1 and import the complete session.', outside + blanks)
+            if outside:
+                names = ', '.join(project.assignments[q].sample_id for q in outside[:4]) + (f' and {len(outside) - 4} more' if len(outside) > 4 else '')
+                ask('blank_one_side', 'Some samples have a sample blank on one side only. Is this correct?\n'
+                    f'These samples are {names}. Plasmatti subtracts the nearest blank from them and cannot correct changes during the run.', outside)
         if samples:
             first, last = samples[0], samples[-1]
-            # Standards between the samples (a run bracketed several times) split it into segments: each segment
-            # needs its own standards before and after it, and each sample is corrected with them
-            # (CorrectionContext.for_sample). A run with standards only before and after all the samples is one
-            # segment, checked as before.
+            # Standards between the samples (a run bracketed several times) split it into segments: each sample is
+            # corrected with the standards nearest before and after it (CorrectionContext.for_sample). A run with
+            # standards only before and after all the samples is one segment.
             inner = sorted(a.sequence for a in assignments if a.role == 'Standard' and first < a.sequence < last)
             segments, current = [], []
             for q in samples:
@@ -1017,7 +1043,16 @@ def inspect_run(project):
                 current.append(q)
             segments.append((current[0], current[-1]))
             many = len(segments) > 1
-            for k, (sf, sl) in enumerate(segments):
+            elements = {core.split_channel(ch)[0] for ch, cfg in project.channels.items() if cfg.enabled}
+            standards_of_run = [a for a in assignments if a.role == 'Standard']
+            one_side, incomplete = [], set()          # (side, first, last) without standards; elements with a level on one side
+            shared = []                               # (side, blank) of standards without a blank of their own
+            if not elements:
+                add('method', 'All wavelengths are switched off.\nPlasmatti cannot calculate anything without a wavelength.\nClick "Wavelengths and limits" and switch on at least one wavelength.')
+            elif not standards_of_run and not drift_run:
+                add('structure', 'There are no standards in this session.\nPlasmatti needs at least one standard to correct the results.\nIf one of the solutions is a standard, click "Change a measurement". Otherwise, go back to Step 1 and add the complete session.',
+                    [a.sequence for a in assignments if a.role != 'Sample'])
+            for k, (sf, sl) in enumerate(segments if elements and standards_of_run else []):
                 low_bound = segments[k - 1][1] if k else -math.inf          # the last sample of the segment before
                 high_bound = segments[k + 1][0] if k + 1 < len(segments) else math.inf
                 where = f' (measurements {sf} to {sl})' if many else ''
@@ -1027,46 +1062,67 @@ def inspect_run(project):
                     standards = [a for a in assignments if a.role == 'Standard' and lo < a.sequence < hi]
                     group[side] = standards
                     if not standards:
-                        others = [a for a in assignments if a.role == 'Standard']
-                        if not (vendor_export and others) and not drift_run:   # another instrument: one side is enough
-                            add('structure', f'No standards were found {side} the samples{where}.\nPlasmatti needs standards both before and after the samples to correct the results.\nCheck the roles with the Identification button, or go back to Step 1 and import the complete session.')
+                        one_side.append((side, sf, sl))
                         continue
                     start = min(a.sequence for a in standards)
                     candidates = [a for a in assignments if a.role in ('Standard blank', 'Both blanks')
                                   and lo < a.sequence < start]
-                    if vendor_export and not candidates and any(a.role in ('Standard blank', 'Both blanks', 'Sample blank')
-                                                                and a.sequence < start for a in assignments):
-                        candidates = [None]               # the run's blank before these standards serves them
+                    earlier = [a for a in assignments if a.role in ('Standard blank', 'Both blanks', 'Sample blank')
+                               and a.sequence < start]
+                    if not candidates and earlier:        # the last blank before these standards serves them
+                        shared.append((side, max(earlier, key=lambda a: a.sequence)))
+                        candidates = earlier[-1:]
+                    elif (len(candidates) == 1 and candidates[0].role == 'Both blanks' and len(blanks) > 1
+                          and candidates[0].scope_source.startswith(SHARED_BLANK_SOURCE)):
+                        shared.append((side, candidates[0]))          # a sample blank that Plasmatti uses for both
                     if len(candidates) != 1:
-                        add('structure', f'The standards {side} the samples{where} need one standard blank.\nPlasmatti uses the standard blank to correct the standards, but it could not find one clearly.\nCheck which acid solution is the standard blank with the Identification button.',
+                        add('structure', f'Which solution is the blank of the standards {side} the samples{where}?\n'
+                            + ('Plasmatti did not find a blank before these standards.' if not candidates else
+                               'Plasmatti found more than one blank before these standards.')
+                            + ' It subtracts this blank from the standards.\nClick "Change a measurement" and choose the type "Standard blank" for the right solution.',
                             [a.sequence for a in assignments if lo < a.sequence < start])
                     extras = [a.sequence for a in assignments if a.role in ('Standard blank', 'Both blanks')
                               and start < a.sequence < max(s_.sequence for s_ in standards)]
                     if extras:
-                        add('structure', f'More than one group of standards was found on the same side of the samples{where}.\nPlasmatti expects one group of standards before and one after the samples.\nCheck the roles with the Identification button, or split the session.', extras)
-                if issues:
-                    continue
-                missing = []
-                elements = {core.split_channel(ch)[0] for ch, cfg in project.channels.items() if cfg.enabled}
-                if not elements:
-                    add('method', 'No wavelengths are enabled.\nAll wavelengths are switched off in the method settings, so nothing can be calculated.\nOpen the method with the Method button and enable at least one wavelength.')
-                    break
-                for element in sorted(elements):
+                        add('structure', f'There are two groups of standards {side} the samples{where}.\nPlasmatti expects one group of standards before and one group after the samples.\nClick "Change a measurement" and choose "Do not use" for the group that you do not need.', extras)
+                for element in elements:
                     before, after = (
                         {a.standard_level * a.standard_multipliers.get(element, 1.0) for a in group[side]
                          if core._scope_contains(a, element)} for side in ('before', 'after'))
-                    if vendor_export:
-                        # another instrument's run: one standard level, and standards on one side, are enough
-                        if not any(a.role == 'Standard' and core._scope_contains(a, element) for a in assignments):
-                            missing.append(element)
-                    elif len(before & after) < 2:
-                        missing.append(element)
-                if missing and vendor_export and (len(missing) < len(elements) or drift_run):
-                    missing = []        # corrected with the drift solution, or not calculated; each result says why
-                if missing:
-                    add('structure', 'Standards are missing for: ' + ', '.join(missing) + f'{where}.\nEach element needs a low and a high standard, both before and after the samples. These elements do not have them.\nCheck the standard compositions with the Identification button, or go back to Step 1 and import the complete session.',
-                        [a.sequence for a in assignments if a.role == 'Standard'])
-                    break
+                    if group['before'] and group['after'] and before != after:
+                        incomplete.add(element)
+            if standards_of_run and elements and not any(i['type'] == 'problem' for i in issues):
+                missing = sorted(e for e in elements if not any(core._scope_contains(a, e) for a in standards_of_run))
+                if len(missing) == len(elements) and not drift_run:
+                    add('structure', 'The standards contain none of the measured elements.\nPlasmatti needs at least one standard of an element to calculate its results.\nCheck what the standards contain with "Change a measurement", or go back to Step 1 and add the complete session.',
+                        [a.sequence for a in standards_of_run])
+                elif missing and not drift_run:
+                    names = missing[0] if len(missing) == 1 else ', '.join(missing[:-1]) + ' and ' + missing[-1]
+                    ask('missing_standards:' + '+'.join(missing), f'There is no standard for {names}. Continue without '
+                        f'{"it" if len(missing) == 1 else "them"}?\nPlasmatti cannot calculate {"this element" if len(missing) == 1 else "these elements"}. '
+                        'All other elements are calculated.')
+                if shared and len(blanks) > 1:
+                    sides = {side for side, _ in shared}
+                    where = 'standards' if many or len(sides) == 2 else f'standards {sides.pop()} the samples'
+                    used = sorted({a.sample_id for _, a in shared})
+                    ask('shared_blank', f'There is no separate blank for the {where}. Use the sample blank?\n'
+                        f'Plasmatti subtracts "{used[0]}" from these standards'
+                        + ('.' if len(used) == 1 else ', or the last blank that was measured before them.'), [a.sequence for _, a in shared])
+                if one_side:
+                    if len(segments) == 1:
+                        other = 'before' if one_side[0][0] == 'after' else 'after'
+                        head = f'The standards were measured only {other} the samples. Is this correct?'
+                        tail = 'Usually they are measured before and after the samples.'
+                    else:
+                        head = 'Some samples have standards on one side only. Is this correct?'
+                        tail = 'These are ' + ' and '.join(f'measurements {a} to {b}' if a != b else f'measurement {a}'
+                                                           for a, b in sorted({(a, b) for _, a, b in one_side})) + '.'
+                    ask('standards_one_side', f'{head}\n{tail} With standards on one side, Plasmatti cannot correct changes during the run.')
+                elif incomplete:
+                    names = sorted(incomplete)
+                    names = names[0] if len(names) == 1 else ', '.join(names[:-1]) + ' and ' + names[-1]
+                    ask('level_one_side', f'Not all standards of {names} were measured before and after the samples. Is this correct?\n'
+                        'A standard that was measured only once is used with this value, so changes during the run cannot be corrected with it.')
     _reapply_view_answers(project)
     outcome = project.method_recognition or {}
     method_ok = bool(project.settings.method) and (
@@ -1082,13 +1138,14 @@ def inspect_run(project):
     blocks = sample_blocks(project.assignments)
     if len(blocks) > 1 and not any(i['kind'] in ('input', 'structure') for i in issues) \
             and state.get('blocks_acknowledgement') != blocks_token(project):
-        add('blocks', _blocks_question(project, blocks), [q for b in blocks for q in (b['before'], b['after'])])
+        add('blocks', _blocks_question(project, blocks), [q for b in blocks for q in (b['before'], b['after'])],
+            table=[['Block', 'Blank before', 'Samples', 'Blank after']] + block_rows(project, blocks))
     if problems_src and state['source_acknowledgement'] != digest(problems_src):
-        add('source', 'Your files do not agree. Continue with the main measurement file only?\n'
-            'You imported more than one file with the same measurements, and their values are different:\n'
+        add('source', 'Your files do not agree. Continue with the measurement file?\n'
+            'The averages in the file from the instrument software are different from the measurements:\n'
             + '\n'.join(problems_src[:10]) +
-            '\nIf you answer Yes: Plasmatti uses only the main measurement file. The results are marked "for review only".\n'
-            'If you do not want this: go back to Step 1 and remove the other file.')
+            '\nIf you click Yes, Plasmatti uses only the measurement file, and the exported files are marked "for review only". '
+            'Otherwise, go back to Step 1 and add the right files.')
     _standards_summary(project, {s: '' for s in row_problems})
     return finish()
 
@@ -1131,70 +1188,35 @@ def analyze_identified(project):
 
 
 DEMO_DIR = resources.demo_folder()              # the demo is written here when used
-DEMO_REPLICATES = 'Demo session replicates as csv.csv'
-DEMO_AUTOSAMPLER = 'Autosampler file.csv'
-SOLID_DEMO_DIR = resources.demo_folder('solid')     # written here when used
+DEMO_FILE = 'Water samples.csv'
+SOLID_DEMO_DIR = resources.demo_folder('solid')
+SOLID_DEMO_FILE = 'Digested samples.csv'
 DEMO_DISSOLUTION = 'Dissolution file.csv'
-# The anonymised real run used by the test suite (not part of the program; see tests/fixtures).
-_REPOSITORY = Path(__file__).resolve().parents[2]    # src/plasmatti/identification.py -> the repository
-REAL_DEMO_DIR = _REPOSITORY / 'tests' / 'fixtures' / 'real_demo' / 'Run (Method 48 - 1)'
 
 
-def demo_paths():
-    """The measurement file and the autosampler file of the invented demo session."""
+def demo_path():
+    """The measurement file of the invented liquid demo."""
     resources.extract_demo()
-    paths = [str(DEMO_DIR / DEMO_REPLICATES), str(DEMO_DIR / DEMO_AUTOSAMPLER)]
-    if not all(Path(p).is_file() for p in paths):
-        raise FileNotFoundError('The demo could not be written to ' + str(DEMO_DIR) + '.')
-    return paths
+    return str(DEMO_DIR / DEMO_FILE)
 
 
 def solid_demo_paths():
-    """The measurement file, the autosampler file and the dissolution file of the invented solid demo."""
+    """The measurement file and the dissolution file of the invented solid demo."""
     resources.extract_demo('solid')
-    paths = [str(SOLID_DEMO_DIR / DEMO_REPLICATES), str(SOLID_DEMO_DIR / DEMO_AUTOSAMPLER),
-             str(SOLID_DEMO_DIR / DEMO_DISSOLUTION)]
-    if not all(Path(p).is_file() for p in paths):
-        raise FileNotFoundError('The solid demo files are missing. Extract the entire package including data/.')
-    return paths
-
-
-VENDOR_DEMO_DIR = resources.demo_folder('vendor')    # written here when used
-VENDOR_DEMOS = {          # menu text: data file (invented data in the layouts of other instruments' software)
-    'Agilent ICP Expert export': 'Agilent ICP Expert export (invented).csv',
-    'Agilent ICP Expert worksheet (raw file)': 'Agilent ICP Expert worksheet (invented).esws',
-    'Thermo Qtegra LabBook export': 'Thermo Qtegra LabBook export (invented).csv',
-    'Teledyne Leeman Prodigy export': 'Teledyne Leeman Prodigy export (invented).csv',
-    'Table with one row per replicate': 'Table with one row per replicate (invented).csv',
-}
-
-
-def is_vendor_demo(paths):
-    """True when the measurement file is one of the invented exports of other instruments' software."""
-    names = set(VENDOR_DEMOS.values())
-    return bool(paths) and all(Path(str(p)).name in names and Path(str(p)).parent == VENDOR_DEMO_DIR for p in paths)
+    return [str(SOLID_DEMO_DIR / SOLID_DEMO_FILE), str(SOLID_DEMO_DIR / DEMO_DISSOLUTION)]
 
 
 def made_up_spectra(project):
-    """The PerkinElmer demos show made-up spectra and calibrations; the exports of other instruments hold none."""
-    return project.demo and not (project.source_comparison or {}).get('export_profile')
-
-
-def vendor_demo_path(name):
-    """The invented export of one demo in the layout of another instrument's software."""
-    resources.extract_demo('vendor')
-    path = VENDOR_DEMO_DIR / VENDOR_DEMOS[name]
-    if not path.is_file():
-        raise FileNotFoundError('The demo could not be written to ' + str(VENDOR_DEMO_DIR) + '.')
-    return str(path)
+    """The demos show invented spectra and calibrations."""
+    return project.demo
 
 
 def load_demo(prepared=False):
     """The invented demo session (no laboratory data). With prepared=True the preparation questions are answered
     as a person would (liquid, the dilutions written in the names accepted), for the command line."""
-    paths = demo_paths()
+    paths = [demo_path()]
     details = {}
-    readings, notes = importers.load_files(paths, autosampler_path=paths[1], details=details)
+    readings, notes = importers.load_files(paths, details=details)
     project = core.make_project(readings, paths, demo=True, warnings=notes, source_comparison=details)
     project.settings.project = 'Demo session'
     if prepared:
@@ -1209,27 +1231,13 @@ def load_demo(prepared=False):
 
 
 def load_solid_demo():
-    """The invented solid demo (same measurements as the liquid demo, solid sample names and a dissolution file)."""
-    pass
-    rep, amap, diss = solid_demo_paths()
+    """The invented solid demo: digested samples and a dissolution file."""
+    measured, dissolution = solid_demo_paths()
     details = {}
-    readings, notes = importers.load_files([rep, amap], autosampler_path=amap, details=details)
-    project = core.make_project(readings, [rep, amap], demo=True, warnings=notes, source_comparison=details)
+    readings, notes = importers.load_files([measured], details=details)
+    project = core.make_project(readings, [measured], demo=True, warnings=notes, source_comparison=details)
     project.settings.project = 'Solid demo session'
-    project.extra_fields[dissolution_files.DISSOLUTION_KEY] = dissolution_files.read_dissolution_file(diss)
-    return project
-
-
-def load_real_demo():
-    """The anonymised real run of the test suite, with its packaged preparation record."""
-    pass
-    paths = [str(REAL_DEMO_DIR / 'replicates.csv'), str(REAL_DEMO_DIR / 'autosampler.csv')]
-    if not all(Path(p).is_file() for p in paths):
-        raise FileNotFoundError('The real test run is missing (tests/fixtures/real_demo).')
-    details = {}
-    readings, notes = importers.load_files(paths, autosampler_path=paths[1], details=details)
-    project = core.make_project(readings, paths, demo=True, warnings=notes, source_comparison=details)
-    preparation.apply_demo_preparation(project, REAL_DEMO_DIR)
+    project.extra_fields[dissolution_files.DISSOLUTION_KEY] = dissolution_files.read_dissolution_file(dissolution)
     return project
 
 

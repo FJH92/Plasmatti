@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 
 from . import core
+from . import wording
 from . import explanations
 
 
@@ -271,204 +272,272 @@ def _mv(name, sub=None):
     return _msub(_mr(name), _mt(sub) if sub and not sub[0].isalpha() else _mr(sub)) if sub else _mr(name)
 
 
-def _correction_formulas(doc, st, model, x_bar):
+def _correction_formulas(doc, project, model, x_bar):
     """Steps 2 to 4: the blank subtraction and the correction with the standards."""
-    doc.heading(2, 'Step 2 - Sample blank')
-    doc.lead('The sample blank at measurement i is interpolated between the sample blanks measured before (a) and after (b) '
-             'the samples, and subtracted:')
-    doc.math([_mr('B') + _md(_mr('i')) + _mt(' = ') + _mv('B', 'a') + _mt(' + ')
-             + _mf(_mr('i') + _mt(' − ') + _mr('a'), _mr('b') + _mt(' − ') + _mr('a')) + _mt(' × ')
-             + _md(_mv('B', 'b') + _mt(' − ') + _mv('B', 'a')),
-             _mr('y') + _mt(' = ') + x_bar + _mt(' − ') + _mr('B') + _md(_mr('i'))])
+    st = project.settings
+    doc.heading(2, 'Step 2: Sample blank')
+    blanks = [a for a in project.assignments.values() if a.role in ('Sample blank', 'Both blanks')]
+    if len(blanks) == 1:
+        doc.para('There is only one sample blank in this session. Its value B is subtracted from all samples: y = x̄ − B.')
+    else:
+        doc.lead('The sample blank is measured before (a) and after (b) the samples. Plasmatti calculates its value at the time of '
+                 'each sample and subtracts it.')
+        doc.math([_mr('B') + _md(_mr('i')) + _mt(' = ') + _mv('B', 'a') + _mt(' + ')
+                 + _mf(_mr('i') + _mt(' − ') + _mr('a'), _mr('b') + _mt(' − ') + _mr('a')) + _mt(' × ')
+                 + _md(_mv('B', 'b') + _mt(' − ') + _mv('B', 'a')),
+                 _mr('y') + _mt(' = ') + x_bar + _mt(' − ') + _mr('B') + _md(_mr('i'))])
 
-    doc.heading(2, 'Step 3 - Standards')
-    doc.lead('Each standard reading has the standard blank measured before it subtracted. A standard of nominal level L is '
-             'measured before (p) and after (q) the samples; its value at measurement i is interpolated in the same way:')
-    doc.math([_mr('S') + _mt(' = ') + _mt('reading') + _mt(' − ') + _mt('standard blank'), _mv('S', 'L') + _md(_mr('i')) + _mt(' = ')
+    doc.heading(2, 'Step 3: Standards')
+    doc.lead('The standard blank is subtracted from each standard. The standards are also measured before (p) and after (q) the '
+             'samples, so their value at the time of each sample is calculated in the same way. L is the known concentration of the '
+             'standard.')
+    doc.math([_mr('S') + _mt(' = ') + _mt('standard') + _mt(' − ') + _mt('standard blank'), _mv('S', 'L') + _md(_mr('i')) + _mt(' = ')
              + _mv('S', 'L,p') + _mt(' + ') + _mf(_mr('i') + _mt(' − ') + _mr('p'), _mr('q') + _mt(' − ') + _mr('p'))
              + _mt(' × ') + _md(_mv('S', 'L,q') + _mt(' − ') + _mv('S', 'L,p'))])
-    doc.para(f'A standard more than {int(core.STANDARD_CHECK_TOLERANCE * 100)} % from its nominal value is marked in the standards '
-             'table (information only; nothing is changed).')
+    doc.para(f'A standard that is more than {int(core.STANDARD_CHECK_TOLERANCE * 100)} % wrong is marked. This does not change the calculation.')
 
-    doc.heading(2, 'Step 4 - Concentration in the measured solution')
+    doc.heading(2, 'Step 4: Correction')
     L1, L2 = _mv('L', '1'), _mv('L', '2')
     S1, S2 = _mv('S', 'L1') + _md(_mr('i')), _mv('S', 'L2') + _md(_mr('i'))
     if model == 'two_point':
-        doc.lead('Calibration line through the blank (zero), the low standard L₁ and the high standard L₂:')
-        doc.math(_mr('C') + _mt(' = ') + _mf(_mr('y') + _mt(' × ') + L1, S1), 'if y ≤ S_L1(i): line through zero and the low standard')
+        doc.lead('The blank, the low standard (L₁) and the high standard (L₂) are connected with straight lines. The concentration C '
+                 'of the sample is read from these lines.')
+        doc.math(_mr('C') + _mt(' = ') + _mf(_mr('y') + _mt(' × ') + L1, S1), 'when y is not higher than the low standard')
         doc.math([_mr('C') + _mt(' = ') + L1 + _mt(' + ') + _mf(_mr('y') + _mt(' − ') + S1, _mr('a')),
                   _mr('a') + _mt(' = ') + _mf(S2 + _mt(' − ') + S1, L2 + _mt(' − ') + L1)],
-                 'if y > S_L1(i): line through the low and the high standard (slope a)')
-        doc.para('The SD is divided by the slope of the part of the line that was used: s_C = s / a '
-                 '(below the low standard a = S_L1(i) / L₁). When the kept replicates lie on both sides of '
-                 'S_L1(i), each replicate is converted with its own line, and the result and its SD are the mean '
-                 'and the sample SD of these converted replicates.')
+                 'when y is higher than the low standard (a is the slope)')
+        doc.para('The SD is divided by the slope of the line. If the replicates lie on both sides of the low standard, each one is '
+                 'converted separately, and the mean and the SD are calculated from these values.')
     else:
-        doc.lead('One standard L is used. Its factor f and the concentration are')
+        doc.lead('Each sample is corrected with one standard L. The factor f of the standard and the concentration C are')
         doc.math([_mr('f') + _mt(' = ') + _mf(_mv('S', 'L') + _md(_mr('i')), _mr('L')),
                   _mr('C') + _mt(' = ') + _mf(_mr('y'), _mr('f')), _mv('s', 'C') + _mt(' = ') + _mf(_mr('s'), _mr('f'))])
         if model == 'single_standard':
-            doc.para(f'The low standard is used if the raw mean x̄ ≤ T = {explanations._n(st.high_standard_boundary_fraction)} × the high '
-                     'level, otherwise the high standard (unless the analyst chose one).')
+            doc.para('The low standard is used for a sample with a mean of up to '
+                     f'{explanations._n(st.high_standard_boundary_fraction)} × the high standard, and the high standard for all others.')
         else:
-            doc.para(f'One standard, asking when unclear: C is calculated with both standards; T = {explanations._n(st.high_standard_boundary_fraction)} × '
-                     'the high level. The low standard is used if only C_low ≤ T, the high one if only C_high > T; '
-                     'otherwise the analyst decides.')
-    doc.para('A concentration above the highest standard is extrapolated and noted ("dilute and measure again").')
+            doc.para(f'C is calculated with both standards. The limit T is {explanations._n(st.high_standard_boundary_fraction)} × the high '
+                     'standard. The low standard is used when only its result is not higher than T, and the high standard when only its '
+                     'result is higher than T. Otherwise, the user chooses.')
+    doc.para('A result above the highest standard is marked, because it can be less accurate.')
 
 
-def _calc_formulas(doc, project, solid, dry, unit):
+def _calc_formulas(doc, project, analysis, solid, dry, unit):
     """Section 1: the general equations of this run, written once."""
     st = project.settings
     model, rule = st.correction_model, st.replicate_rule
     x_bar = '<m:bar><m:barPr><m:pos m:val="top"/></m:barPr><m:e>' + _mr('x') + '</m:e></m:bar>'
-    doc.heading(1, '1  How each result is calculated', 'formulas', page_break=True)
-    doc.para('Every result in section 2 follows these steps, in this order. i is the measurement number of the sample '
-             '(its place in the instrument sequence). Concentrations are in mg/L of the measured solution until step 5.')
+    doc.heading(1, '1  How the results are calculated', 'formulas', page_break=True)
+    doc.para('All results in section 2 were calculated in these six steps. In the formulas, i is the number of the measurement. The '
+             'concentrations are in mg/L until step 5.')
 
-    doc.heading(2, 'Step 1 - Replicates: mean, SD and outlying replicates')
-    doc.lead('The instrument exports n replicate readings x₁ to xₙ. Their mean, standard deviation and relative standard deviation are')
+    doc.heading(2, 'Step 1: Replicates')
+    doc.lead('The instrument measures each solution n times. The mean, the standard deviation (SD) and the relative standard '
+             'deviation (RSD) are')
     doc.math([x_bar + _mt(' = ') + _mf(_mt('1'), _mr('n')) + _mt(' Σ ') + _mv('x', 'k')
              , _mr('s') + _mt(' = ') + f'<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e>'
              + _mf(_mt('Σ ') + f'<m:sSup><m:e>{_md(_mv("x", "k") + _mt(" − ") + x_bar)}</m:e><m:sup>{_mt("2")}</m:sup></m:sSup>',
                    _mr('n') + _mt(' − 1')) + '</m:e></m:rad>'
              , _mt('RSD') + _mt(' = 100 × ') + _mf(_mr('s'), x_bar) + _mt(' %')])
+    limits = [r.dl is not None for r in analysis.results]
+    tested = ('Results below the limit are not tested.' if limits and all(limits) else 'All results are tested.' if not any(limits) else
+              'Results below the limit are not tested. Results without a limit are tested.')
     if not st.auto_filter:
-        doc.para('Removal of outlying replicates is switched off for this run: all replicates are kept.')
+        doc.para('All replicates are kept, because no test for outlying replicates was chosen.')
     elif rule == 'dixon':
-        doc.lead("Outlying replicates: Dixon's Q test at 95 % confidence. Only the most extreme replicate (the smallest or the "
-                 'largest) is tested, once:')
+        doc.lead("Plasmatti then looks for an outlying replicate with Dixon's Q test at 95 %. It tests only the smallest or the largest "
+                 'replicate, and only once.')
         doc.math(_mr('Q') + _mt(' = ') + _mf(_md(_mv('x', 'suspect') + _mt(' − ') + _mv('x', 'nearest'), '|', '|'),
                                            _mv('x', 'largest') + _mt(' − ') + _mv('x', 'smallest')),
-                 'the replicate is removed if Q > Q_crit')
+                 'the replicate is removed if Q is larger than the value in the table')
         doc.table([['Replicates n'] + [str(k) for k in core.DIXON_Q95],
-                   ['Q_crit (95 %)'] + [f'{v:.3f}' for v in core.DIXON_Q95.values()]],
+                   ['Q at 95 %'] + [f'{v:.3f}' for v in core.DIXON_Q95.values()]],
                   [1700] + [700] * len(core.DIXON_Q95), size=17)
-        doc.para('The test is used only when the result without removal is at or above the limit. Results below the limit '
-                 'keep all replicates (removing one there would not change the reported "<limit").')
+        doc.para(f'{tested} The values in the table are from Rorabacher, Anal. Chem. 63 (1991) 139–146.')
     elif rule == 'grubbs':
-        doc.lead("Outlying replicates: Grubbs' test at 95 % confidence, two-sided. Only the replicate farthest from the mean "
-                 '(the smallest or the largest) is tested, once:')
+        doc.lead("Plasmatti then looks for an outlying replicate with Grubbs' test at 95 %. It tests only the replicate that is farthest "
+                 'from the mean, and only once.')
         doc.math(_mr('G') + _mt(' = ') + _mf(_md(_mv('x', 'suspect') + _mt(' − ') + x_bar, '|', '|'), _mr('s')),
-                 'the replicate is removed if G > G_crit')
+                 'the replicate is removed if G is larger than the value in the table')
         ns = list(range(4, 11))
         doc.table([['Replicates n'] + [str(k) for k in ns],
-                   ['G_crit (95 %)'] + [f'{core.grubbs_critical(k):.3f}' for k in ns]],
+                   ['G at 95 %'] + [f'{core.grubbs_critical(k):.3f}' for k in ns]],
                   [1700] + [700] * len(ns), size=17)
-        doc.para('G_crit = (n − 1)/√n × √(t² / (n − 2 + t²)), where t is the upper 0.05/(2n) point of Student\'s t with '
-                 'n − 2 degrees of freedom (Grubbs, Technometrics 11 (1969) 1–21). The test is used only when the result '
-                 'without removal is at or above the limit. Results below the limit keep all replicates.')
-    if st.auto_filter and rule in core.REPLICATE_RULES:
-        doc.para('The analyst can instead exclude replicates of a sample by hand, with a reason (at least three remain). '
-                 f'For that result {core.replicate_test_name(rule)} is not used; the exclusion and its reason are shown '
-                 'with the result and saved in the project.')
-    doc.para("If no replicate was removed, the instrument's own mean and SD are used (they carry more digits than the "
-             'exported replicates); otherwise x̄ and s are recalculated from the kept replicates.')
+        doc.para(f'{tested} The values in the table are (n − 1)/√n × √(t² / (n − 2 + t²)). Here, t is the upper 0.05/(2n) point of '
+                 "Student's t with n − 2 degrees of freedom (Grubbs, Technometrics 11 (1969) 1–21).")
+    if any(getattr(a, 'replicate_exclusions', None) for a in project.assignments.values()):
+        doc.para('Replicates that were removed by hand are listed with the reason. For these results, the test is not used.')
+    doc.para('If no replicate was removed, Plasmatti uses the mean and the SD from the instrument, because they have more digits.')
 
     if model == 'instrument':
-        doc.heading(2, 'Step 2 - No correction with blanks or standards')
-        doc.para('This run uses the instrument results with a quality check. The mean of the replicates is the concentration in '
-                 'the measured solution (C = x̄), from the instrument\'s own calibration. No blank is subtracted.')
-        doc.heading(2, 'Step 3 - Check of the standards and blanks')
-        doc.para('The standards and the sample blanks measured before and after the samples are only checked. A standard of the '
-                 f'result that reads more than {int(core.STANDARD_CHECK_TOLERANCE * 100)} % from its nominal value is marked '
-                 '\u2020. A sample blank that reads more than the limit of the wavelength and more than 10 % of the result is '
-                 'marked \u2021. The result may then be biased, and nothing is changed.')
-        doc.heading(2, 'Step 4 - Concentration in the measured solution')
-        doc.para('C = x̄ and s_C = s. A concentration above the highest standard is noted ("dilute and measure again").')
+        doc.heading(2, 'Step 2: Sample blank')
+        doc.para('The results of the instrument are not corrected in this session. The sample blank is not subtracted.')
+        doc.heading(2, 'Step 3: Standards')
+        doc.para(f'The standards and the sample blanks are only checked. A standard that is more than {int(core.STANDARD_CHECK_TOLERANCE * 100)} % '
+                 'wrong is marked with \u2020. A sample blank that is higher than the limit and higher than 10 % of the result is marked '
+                 'with \u2021. The result can then be less accurate.')
+        doc.heading(2, 'Step 4: Correction')
+        doc.para('There is no correction. The concentration C of the measured solution is the mean from step 1.')
     else:
-        _correction_formulas(doc, st, model, x_bar)
+        _correction_formulas(doc, project, model, x_bar)
 
-    doc.heading(2, 'Step 5 - Result in the sample')
+    doc.heading(2, 'Step 5: Result')
     if solid:
+        doc.lead('The concentration is converted to mg/kg with the final volume V (mL), the mass m (g) and the dilution factor D.')
         doc.math([_mt('Result') + _mt(' = ') + _mr('C') + _mt(' × ') + _mf(_mr('V'), _mr('m')) + _mt(' × ') + _mr('D')
-                  , _mt('SD') + _mt(' = ') + _mv('s', 'C') + _mt(' × ') + _mf(_mr('V'), _mr('m')) + _mt(' × ') + _mr('D')],
-                 'in mg/kg; V final volume (mL), m sample mass (g), D extra dilution')
+                  , _mt('SD') + _mt(' = ') + _mv('s', 'C') + _mt(' × ') + _mf(_mr('V'), _mr('m')) + _mt(' × ') + _mr('D')])
         if dry:
             doc.math(_mv('m', 'dry') + _mt(' = ') + _mr('m') + _mt(' × ') + _md(_mt('1 − ') + _mf(_mt('moisture'), _mt('100'))),
-                     'results on dry mass')
+                     'the results refer to the dry mass')
     else:
+        doc.lead('The concentration is multiplied by the dilution factor D.')
         doc.math([_mt('Result') + _mt(' = ') + _mr('C') + _mt(' × ') + _mr('D'),
-                  _mt('SD') + _mt(' = ') + _mv('s', 'C') + _mt(' × ') + _mr('D')], 'in mg/L; D extra dilution')
+                  _mt('SD') + _mt(' = ') + _mv('s', 'C') + _mt(' × ') + _mr('D')])
     if unit not in ('mg/kg', 'mg/L'):
         factor = core.unit_choices(st.sample_type)[unit]
-        doc.para(f'Results, SD and limits are reported in {unit}: the value in {"mg/kg" if solid else "mg/L"} × {explanations._n(factor)}.')
+        doc.para(f'The results are shown in {unit}. This is the value in {"mg/kg" if solid else "mg/L"} × {explanations._n(factor)}.')
 
-    doc.heading(2, 'Step 6 - Limit and rounding')
-    limit = 'the limit (LOQ) of the wavelength from the method table'
-    if solid and st.limit_policy == 'lab_stored':
-        limit += ' (its mg/kg value)'
-    elif solid:
-        limit += ', converted with the sample\'s own V/m'
-    if st.dilution_limit_policy == 'scale_with_dilution':
-        limit += ', multiplied by the dilution D'
-    doc.para(f'The result is compared with {limit}. A result below the limit is reported as "<limit" with SD "n/a". '
-             'Rounding: below 10 three decimals, below 100 two, below 1000 one, otherwise none; the SD gets one more decimal. '
-             'The rule is applied in mg/L or mg/kg; in another unit the decimals move with the unit (0.123 mg/L = 0.000123 g/L).')
-
-    doc.heading(2, 'Choosing the wavelength')
-    if st.channel_score == 'calibration':
-        doc.lead('The calibration standards of the instrument (nominal level L, without the blank) are read back on the '
-                 'instrument\'s own calibration line of each wavelength. The average error of a wavelength with N calibration '
-                 'standards is')
-        doc.math(_mt('error') + _mt(' = ') + _mf(_mt('1'), _mr('N')) + _mt(' Σ ')
-                 + _mf(_md(_mt('read back') + _mt(' − ') + _mr('L'), '|', '|'), _mr('L')) + _mt(' × 100 %'), 'smaller is better')
-        doc.para('The wavelength with the smallest average error is used, among those with all the calibration standards of the '
-                 'element (and with a limit, when any wavelength has one). A wavelength without a value for more than half of '
-                 'the samples, for example saturated in them, is not used when another one has values. An element without calibration standards in the '
-                 'file is chosen with the check standards, as follows.')
-    if st.channel_score != 'mg_l':
-        doc.lead('For each wavelength of an element the error of the standards is averaged over the low and the high standard, '
-                 'before and after the samples (N readings):')
-        doc.math(_mt('score') + _mt(' = ') + _mf(_mt('1'), _mr('N')) + _mt(' Σ ')
-                 + _mf(_md(_mr('S') + _mt(' − ') + _mr('L'), '|', '|'), _mr('L')) + _mt(' × 100 %'), 'smaller is better')
+    doc.heading(2, 'Step 6: Limit and rounding')
+    if any(limits):
+        kinds = {wording.limit_kind(r.limit_kind) for r in analysis.results if r.dl is not None}
+        kind = kinds.pop() if len(kinds) == 1 else 'limit'
+        if solid and st.limit_policy == 'lab_stored':
+            text = f'The {kind} in mg/kg comes from the table.'
+        elif solid:
+            text = f'The {kind} is converted to mg/kg in the same way as the results.'
+        elif st.dilution_limit_policy == 'scale_with_dilution':
+            text = f'The {kind} is multiplied by the dilution factor.'
+        else:
+            text = f'The {kind} is not multiplied by the dilution factor.'
+        doc.para(text + ' A result below it is shown as, for example, <0.013, without an SD.')
     else:
-        doc.lead('For each wavelength of an element the error of the standards (mg/L) is averaged over the low and the high '
-                 'standard, before and after the samples (N readings):')
-        doc.math(_mt('score') + _mt(' = ') + _mf(_mt('1'), _mr('N')) + _mt(' Σ ')
-                 + _md(_mr('S') + _mt(' − ') + _mr('L'), '|', '|') + _mt('  mg/L'), 'smaller is better')
-    doc.para(f'The best preference-1 wavelength is used unless its score is more than {explanations._n(100 * st.relative_preference_tolerance)} % '
-             'worse than the best preference-2 wavelength. Preference order and limits come from: '
-             + core.limit_table_words(project) + '.')
+        doc.para('No limits were given, so no result is shown as below a limit.')
+    base = 'mg/kg' if solid else 'mg/L'
+    doc.para('Numbers below 10 are shown with three decimals, below 100 with two, below 1000 with one, and larger numbers without '
+             'decimals. The SD has one more decimal.' + (f' This is decided with the value in {base}.' if unit != base else ''))
+
+    doc.heading(2, 'Choice of the wavelength')
+    bases = set(analysis.channel_basis.values())
+    doc.para('Plasmatti calculates the average error of the standards at each wavelength. The wavelength with the smallest error is used.')
+    if 'calibration' in bases:
+        doc.lead('The calibration standards of the instrument were used. L is the known concentration of a standard, and N is the number '
+                 'of standards.')
+        doc.math(_mt('error') + _mt(' = ') + _mf(_mt('1'), _mr('N')) + _mt(' Σ ')
+                 + _mf(_md(_mt('calculated') + _mt(' − ') + _mr('L'), '|', '|'), _mr('L')) + _mt(' × 100 %'))
+        doc.para('Only wavelengths with all calibration standards, with a value for at least half of the samples and, if possible, with a '
+                 'limit are compared.')
+    if 'check' in bases or 'none' in bases:
+        others = sorted(el for el, b in analysis.channel_basis.items() if b == 'check')
+        lead = ('The standards measured with the samples were used' + (f' for {wording.names(others)}' if 'calibration' in bases and others else '')
+                + '. S is the value from step 3, L is the known concentration, and N is the number of values.')
+        doc.lead(lead)
+        if st.channel_score != 'mg_l':
+            doc.math(_mt('error') + _mt(' = ') + _mf(_mt('1'), _mr('N')) + _mt(' Σ ')
+                     + _mf(_md(_mr('S') + _mt(' − ') + _mr('L'), '|', '|'), _mr('L')) + _mt(' × 100 %'))
+        else:
+            doc.math(_mt('error') + _mt(' = ') + _mf(_mt('1'), _mr('N')) + _mt(' Σ ')
+                     + _md(_mr('S') + _mt(' − ') + _mr('L'), '|', '|') + _mt('  mg/L'))
+        if any(c.preference_order is not None for c in project.channels.values()):
+            doc.para('Your preferred wavelength (priority 1) is kept, unless a wavelength with priority 2 is better by more than '
+                     f'{explanations._n(100 * st.relative_preference_tolerance)} %.')
 
 
-def _calc_notes(r, rec, rsd_limit):
-    notes = []
-    if rec.get('stop'):
-        notes.append('Not calculated: ' + rec['stop'])
+def _other_wavelength_text(r, short=False):
+    """Which other wavelength was used for this result, and why."""
+    note = next((n for n in r.notes if n.startswith('Calculated on ')), '')
+    m = re.match(r'Calculated on (.+?) because (.+?) has no value for this sample\.', note)
+    if not m:
+        return f'Calculated at another wavelength ({r.channel}).'
+    if short:
+        return f'Calculated at another wavelength, because {m[2]} has no value for this sample.'
+    text = f'Calculated at another wavelength ({m[1]}), because {m[2]} has no value for this sample.'
+    n = re.search(r'(\d+) samples? above the limit on both, median ratio ([\d.]+)', note)
+    if n:
+        text += f' In {n[1]} other samples, the two wavelengths agree (median ratio {n[2]}).'
+    return text
+
+
+def _plus(x):
+    """A difference with its sign and one decimal; 0.0 without a sign."""
+    text = f'{x:+.1f}'
+    return '0.0' if text in ('+0.0', '-0.0') else text
+
+
+def _calc_notes(r, rec, short=False):
+    """The remarks of one result, as sentences. short=True: for section 3, without the details of section 2."""
+    if rec.get('stop') or 'BLOCKED' in r.flags:
+        return [f'Not calculated. {(rec.get("stop") or wording.reason_text(r)).rstrip(".")}.']
+    out = []
     if rec.get('removed'):
-        notes.append('Replicate removed')
-    if 'HIGH_CORRECTED_RSD' in r.flags:
-        notes.append(('RSD' if r.correction_model == 'instrument' else 'RSD after blank subtraction')
-                     + f' > {explanations._n(core.CORRECTED_RSD_LIMIT)} %')
-    if rec.get('above'):
-        notes.append('Above highest standard')
-    if any(f.startswith('BELOW_') for f in r.flags):
-        notes.append('Below limit')
-    names = {'NEGATIVE': 'Zero or negative result', 'SUMMARY_ONLY': 'Instrument mean only', 'MISSING_SD': 'No SD', 'REVIEW': 'Review',
-             'ONE_STANDARD': 'Only the low standard usable'}
-    for f in r.flags:
-        if f in names:
-            notes.append(names[f])
-        elif f.startswith('MISSING_'):
-            notes.append('No reporting limit')
-    if 'STANDARD_OFF' in (getattr(r, 'marks', None) or []):
-        notes.append(f'Standard more than {core.STANDARD_CHECK_TOLERANCE:.0%} off (\u2020)')
-    if 'BLANK_OFF' in (getattr(r, 'marks', None) or []):
-        notes.append('Sample blank not close to zero (\u2021)')
-    if 'OTHER_WAVELENGTH' in r.flags and r.notes:
-        notes.insert(0, next((n for n in r.notes if n.startswith('Calculated on ')), r.notes[0]))
-    if r.dilution_note:
-        notes.insert(0, r.dilution_note)
-    if 'DILUTIONS_DIFFER' in r.flags:
-        notes.extend(n for n in r.notes if n.startswith('The dilutions differ'))
-    if 'OTHER_BLANK' in r.flags:
-        notes.extend(n for n in r.notes if n.startswith('The standard blank ') and 'were corrected with' in n)
-    other = next((n for n in r.notes if n.startswith('Another wavelength was not used')
-                  or n.startswith(f'No other wavelength of {r.element} has usable standards')), '')
-    if other:
-        notes.append(other)
-    return notes
+        who = [str(k) for k in rec['removed']]
+        by_hand = next((n for n in r.notes if n.startswith('Excluded by the analyst')), '')
+        reason = re.search(r'\((.+)\); ', by_hand)
+        how = ('by hand' + (f', {reason[1]}' if reason else '')) if by_hand else core.replicate_test_name(r.replicate_rule)
+        out.append(f'{"Replicate" if len(who) == 1 else "Replicates"} {wording.names(who)} {"was" if len(who) == 1 else "were"} removed ({how}).')
+    kept = next((n for n in r.notes if n.startswith('All replicates used by the analyst')), '')
+    if kept:
+        out.append(f'All replicates were used (by hand, {re.search(r"[(](.+)[)]; ", kept)[1]}).')
+    for text in wording.special_texts(r, all_marks=not short):
+        out.append(_other_wavelength_text(r, short) if text.startswith('Calculated at another') else text + '.')
+    if not short:
+        if any(f.startswith('BELOW_') for f in r.flags):
+            out.append('Below the limit.')
+        out += [n for n in r.notes if n.startswith(('The dilutions differ', 'Another wavelength was not used',
+                                                    f'No other wavelength of {r.element} has usable standards'))]
+        if r.dilution_note and core.NOT_CHECKED_START in r.dilution_note:
+            out.append('This dilution could not be compared with another one.')
+    return out
+
+
+EXAMPLE_NAMES = (
+    (r'^Replicates \(mg/L\): (.*)$', 'Replicates', r'\1 mg/L'),
+    (r'^RSD = (.*) \(instrument value\)$', 'RSD', r'\1 (from the instrument)'),
+    (r'^RSD = (.*)$', 'RSD', r'\1'),
+    (r'^(?:Grubbs|Dixon): (.*)$', 'Outlier test', r'\1'),
+    (r'^([GQ]) = ([\d.]+) ≤ \1_crit ([\d.]+).*$', '', r'\1 = \2, which is not larger than \3, so all replicates are used'),
+    (r'^([GQ]) = ([\d.]+) > \1_crit ([\d.]+): replicate (\d+) \((.*)\) is an outlier and is removed\.$', '',
+     r'\1 = \2, which is larger than \3, so replicate \4 (\5) is removed'),
+    (r'^([GQ]) = ([\d.]+) > \1_crit ([\d.]+), but .*below the limit.*$', '',
+     r'\1 = \2, which is larger than \3, but the result is below the limit, so all replicates are used'),
+    (r'^x̄ = (.*) mg/L, s = (.*) mg/L \(the instrument.*$', 'Mean and SD (x̄, s)', r'\1 and \2 mg/L (from the instrument)'),
+    (r'^x̄ = (.*) mg/L;  s = (.*) mg/L;.*$', 'Mean and SD (x̄, s)', r'\1 mg/L and \2 mg/L'),
+    (r'^x̄ = (.*)$', 'Mean and SD (x̄, s)', r'\1'),
+    (r'^B\(\d+\) = (.*)$', 'Sample blank (B)', r'\1'),
+    (r'^y = x̄ - B = (.*)$', 'Mean minus blank (y)', r'\1'),
+    (r'^y > S_\S+: line through both standards, slope a = (.*)$', 'Slope (a)', r'\1'),
+    (r'^y ≤ S_\S+: line through zero and the low standard:  C = (.*)$', 'Measured solution (C)', r'\1'),
+    (r'^C = (.*?)(?:   \(intercept.*\))?$', 'Measured solution (C)', r'\1'),
+    (r'^Result = (.*)$', 'Result', r'\1'),
+    (r'^SD     = (.*)$', 'SD', r'\1'),
+)
+
+
+def example_rows(lines, r):
+    """The lines of one calculation as [(name, calculation)]: a short name first, with the letter of the formula."""
+    rows, standards = [], 0
+    total = sum(bool(re.match(r'^\s*S_\S+\(\d+\) = ', x)) for x in lines)
+    for line in lines:
+        text = line.strip()
+        if not text:
+            continue
+        m = re.match(r'^S_(\S+)\(\d+\) = (.*)$', text)
+        if m:
+            standards += 1
+            rows.append((('Standard' if total == 1 else 'Low standard' if standards == 1 else 'High standard') + f' (S, {m[1]} mg/L)', m[2] + (' mg/L' if ' = ' in m[2] else '')))
+            continue
+        if text.startswith(('Limit ', 'No limit for')):
+            shown = f'{r.reported}' + ('' if r.sd_display in ('', core.NO_SD) else f' ± {r.sd_display}') + f' {r.units}'
+            rows.append(('Shown in the results', shown + (f' ({wording.limit_kind(r.limit_kind)} {core.format_dl(float(f"{r.dl:.4g}"))} {r.units})' if r.dl is not None else ' (no limit)')))
+            continue
+        if text.startswith('Note: ') or text.startswith('Digest solution'):
+            continue
+        for pattern, name, new in EXAMPLE_NAMES:
+            if re.match(pattern, text):
+                rows.append((name, re.sub(pattern, new, text)))
+                break
+        else:
+            rows.append(('', text))
+    return rows
 
 
 def _calc_example(results):
@@ -485,30 +554,21 @@ def _calc_example(results):
     return None
 
 
-def _limit_rule_text(st, solid):
-    scaled = st.dilution_limit_policy == 'scale_with_dilution'
-    if solid and st.limit_policy == 'lab_stored':                 # only in projects saved with the older rule
-        return 'Fixed mg/kg value from the table (mg/L limit × 200)' + (' × dilution' if scaled else '')
-    if solid:
-        return 'LOQ (mg/L) × final volume (mL) ÷ mass (g) × dilution, for each sample'
-    return 'LOQ × dilution' if scaled else 'LOQ, not multiplied by the dilution (older rule)'
-
-
 def _check_table(doc, el, pct):
-    """The wavelengths of an element with the errors of the check standards."""
+    """The wavelengths of an element with the errors of the standards measured with the samples."""
     nterms = max([len(c['terms']) for c in el['channels']] + [0])
     heads = []
     for c in el['channels']:
         if len(c['terms']) == nterms and nterms:
             heads = [f'{explanations._n(t[0])} mg/L {("before" if k % 2 == 0 else "after")}' for k, t in enumerate(c['terms'])]
             break
-    rows = [['Wavelength', 'Preference'] + (heads or ['Standards']) + ['Score' + (' (%)' if pct else ' (mg/L)'), 'Used']]
+    rows = [['Wavelength', 'Priority'] + (heads or ['Standards']) + ['Average error' + (' (%)' if pct else ' (mg/L)'), 'Used']]
     fills = {}
     for c in el['channels']:
         cells = [c['channel'], str(c['preference'] or '-')]
-        terms = [f'{t[2]:+.1f} %' if pct else f'{t[3]:.4g}' for t in c['terms']]
+        terms = [f'{_plus(t[2])} %' if pct else f'{t[3]:.4g}' for t in c['terms']]
         cells += (terms + [''] * (len(heads) - len(terms))) if heads else ['incomplete']
-        cells += [explanations._n(c['score'], 4) if c['score'] is not None else 'no score', 'yes' if c['chosen'] else '']
+        cells += [explanations._n(c['score'], 4) if c['score'] is not None else 'no value', '\u2713' if c['chosen'] else '']
         if c['chosen']:
             fills[len(rows)] = _DX_CHOSEN
         rows.append(cells)
@@ -523,15 +583,15 @@ def _check_table(doc, el, pct):
 def _readback_table(doc, el):
     """The wavelengths of an element with the calibration standards read back on the instrument's line, best first."""
     levels = sorted({lvl for c in el['channels'] for lvl, _ in c['readback']})
-    rows = [['Wavelength'] + [f'{explanations._n(x)} mg/L reads' for x in levels] + ['Average error (%)', 'Used']]
+    rows = [['Wavelength'] + [f'Standard {explanations._n(x)} mg/L' for x in levels] + ['Average error (%)', 'Used']]
     fills = {}
     for c in sorted(el['channels'], key=lambda c: (c['score'] is None, c['score'] or 0, c['channel'])):
         back = dict((lvl, value) for lvl, value in c['readback'])
         if c['chosen']:
             fills[len(rows)] = _DX_CHOSEN
         rows.append([c['channel']] + [explanations._n(back[x], 5) if x in back else '-' for x in levels]
-                    + [explanations._n(c['score'], 3) if c['score'] is not None else 'no calibration',
-                       '\u2605' if c['chosen'] else ''])
+                    + [explanations._n(c['score'], 3) if c['score'] is not None else 'no value',
+                       '\u2713' if c['chosen'] else ''])
     mid = max(1, len(levels))
     width = min(1900, (_DX_TEXT_W - 2600 - 1900 - 800) // mid)
     doc.table(rows, [2600] + [width] * len(levels) + [1900, 800], size=16, fills=fills,
@@ -556,73 +616,61 @@ def write_calculation_docx(project, analysis, path):
     above = sum(1 for el in model['elements'] for _, _, rec in el['results'] if rec.get('above'))
     counts = defaultdict(int)
     for r in analysis.results:
-        counts[r.category] += 1
+        counts[core.screen_category(r)] += 1
     std_checks = len(getattr(analysis, 'standard_checks', None) or [])
     method_shown = core.method_name(st) or 'not named in the file names'
-    info = [['Run', run_name], ['Method', method_shown],
-            ['Sample type', st.sample_type + (f' (reported on {"dry mass" if dry else "mass as weighed"})' if solid else '')],
-            ['Unit', unit], ['Files', '; '.join(Path(p).name for p in project.source_paths)],
-            ['Program', core.APP_NAME],
-            ['Written', datetime.now().strftime('%d %B %Y, %H:%M')]]
-    doc.heading(2, 'Run')
-    doc.table(info, [2400, 9000], header=0, size=18)
-    doc.heading(2, 'Rules used in this run')
-    mean_sd = ("Instrument's mean and SD (recalculated only if a replicate was removed)"
-               if st.statistics_basis == 'instrument_when_unfiltered' else 'Recalculated from the exported replicates')
-    rules = [['Setting', 'Used in this run'],
-             ['Standard correction', core.CORRECTION_MODELS.get(st.correction_model,
-                                                               'One standard, Plasmatti asks when unclear')],
-             ['Outlying replicates', core.REPLICATE_RULES.get(st.replicate_rule, st.replicate_rule) if st.auto_filter else 'Switched off'],
-             ['Choosing the wavelength', core.channel_score_words(project, analysis)],
-             ['Preference and limits from', core.limit_table_words(project)],
-             ['Limits', _limit_rule_text(st, solid)],
-             ['Mean and SD', mean_sd]]
-    doc.table(rules, [3400, 8000], size=18)
-    doc.heading(2, 'Overview')
-    overview = [['', 'Number'],
-                ['Results', str(len(analysis.results))]]
-    overview += [[core.CATEGORY_LABELS[k], str(counts.get(k, 0))] for k in ('ok', 'below_limit', 'attention', 'blocked')]
+    has_limits = wording.has_limits(analysis)
+    for text in wording.first_lines(project):
+        doc.para(_dx_run(text, bold=True))
+    doc.heading(2, 'About this session')
+    doc.table([list(r) for r in wording.session_rows(project, analysis)], [2600, 8800], header=0, size=18)
+    doc.heading(2, 'Calculation rules')
+    rules = [list(r) for r in wording.rule_rows(project, analysis)]
+    rules.append(['Mean and SD', 'From the instrument. Plasmatti calculates them only when a replicate was removed.'
+                  if st.statistics_basis == 'instrument_when_unfiltered' else 'Calculated from the replicates'])
+    rules.append(['Changes by hand', ' '.join(wording.changes_by_hand(project, analysis))])
+    doc.table(rules, [2600, 8800], header=0, size=18)
+    doc.heading(2, 'Summary')
+    overview = [['', 'Number'], ['Results', str(len(analysis.results))]]
+    overview += [[wording.group_label(k, has_limits), str(counts.get(k, 0))] for k in ('ok', 'below_limit', 'attention', 'blocked')
+                 if has_limits or k != 'below_limit']
     overview += [['Replicates removed', str(removed)], ['Above the highest standard', str(above)],
-                 [f'Standards more than {int(core.STANDARD_CHECK_TOLERANCE * 100)} % from nominal', str(std_checks)]]
+                 [f'Standards more than {int(core.STANDARD_CHECK_TOLERANCE * 100)} % wrong', str(std_checks)]]
     doc.table(overview, [5000, 1600], size=18, align=['left', 'right'])
-    doc.para([_dx_run('Second calculation: ', bold=True),
-              'every number in this report was calculated again from the instrument values with a separate '
-              'implementation of the formulas (outlier test, interpolation, blank subtraction, correction with the '
-              'standards, conversion) and compared with the program\'s results. The choice of readings for each '
-              'sample (which blanks, standards and drift readings bracket it) and the drift-solution factor are '
-              f'taken from the program. Differences found: {len(checks)}.'])
+    doc.para('Plasmatti calculated all results a second time with a separate part of the program and compared them. Differences '
+             f'found: {len(checks)}. The choice of the blanks and standards for each sample is not part of this check.')
     if checks:
         for line in checks[:50]:
             doc.para(_dx_run(line, color='C00000'), indent=567)
 
     # --- contents -----------------------------------------------------------------------------
     doc.heading(2, 'Contents')
-    doc.para([_dx_link('formulas', '1  How each result is calculated')])
+    doc.para([_dx_link('formulas', '1  How the results are calculated')])
     doc.para([_dx_link('elements', '2  Results by element')])
     links = [_dx_link(f'el{i}', el['element']) for i, el in enumerate(model['elements'])]
     per = max(1, min(16, len(model["elements"])))
     if links:
         rows = [links[k:k + per] + [''] * (per - len(links[k:k + per])) for k in range(0, len(links), per)]
         doc.table(rows, [_DX_TEXT_W // per] * per, header=0, size=18, align=['center'] * per)
-    doc.para([_dx_link('flagged', '3  Results to look at (flagged)')])
+    doc.para([_dx_link('flagged', '3  Results to check')])
     doc.para(_dx_run('How to cite Plasmatti: ' + core.APP_CITATION_TEXT, italic=True, color='595959'))
 
-    _calc_formulas(doc, project, solid, dry, unit)
+    _calc_formulas(doc, project, analysis, solid, dry, unit)
 
     # --- per element ---------------------------------------------------------------------------
     flagged = []
     doc.heading(1, '2  Results by element', 'elements', page_break=True)
-    doc.para('For each element: how the wavelength was chosen, the standards and blanks, one result written out in full, '
-             'and every sample in a table. Struck-through replicates were removed. Shaded rows need attention '
-             '(orange) or were not calculated (grey).')
+    doc.para('For each element, this section shows the choice of the wavelength, the standards and blanks, one complete calculation, '
+             'and all samples in a table. Replicates with a line through them were removed. Orange rows need attention, and gray rows '
+             'were not calculated.')
     res_unit = unit
     first_el = True
     for i, el in enumerate(model['elements']):
         element, chosen = el['element'], el['chosen']
-        doc.heading(2, f'{element}' + (f'  -  {chosen}' if chosen else '  -  no wavelength'), f'el{i}', page_break=not first_el)
+        doc.heading(2, chosen or f'{element} (no wavelength)', f'el{i}', page_break=not first_el)
         first_el = False
         # wavelength choice
-        doc.heading(3, 'Choosing the wavelength')
+        doc.heading(3, 'Choice of the wavelength')
         pct = st.channel_score != 'mg_l'
         on_calibration = el.get('basis') == 'calibration'
         if on_calibration:
@@ -635,9 +683,9 @@ def write_calculation_docx(project, analysis, path):
         if not chosen:
             continue
         # standards and blanks
-        doc.heading(3, 'Standards and blanks' + (' (checked only)' if st.correction_model == 'instrument' else ''))
-        rows = [['Standard (mg/L)', 'When', 'Measurement', 'Name', 'Reading (mg/L)', 'Standard blank (mg/L)', 'S = reading − blank',
-                 'vs nominal']]
+        doc.heading(3, 'Standards and blanks' + (' (only checked)' if st.correction_model == 'instrument' else ''))
+        rows = [['Standard (mg/L)', 'When', 'Measurement', 'Name', 'Measured (mg/L)', 'Standard blank (mg/L)',
+                 'Measured minus blank, S (mg/L)', 'Difference']]
         fills = {}
         for s in el['standards']:
             off = abs(s['pct']) > core.STANDARD_CHECK_TOLERANCE * 100
@@ -645,36 +693,35 @@ def write_calculation_docx(project, analysis, path):
                 fills[len(rows)] = _DX_ATTENTION
             rows.append([explanations._n(s['level']), s['when'], str(s['seq']), s['name'],
                          explanations._n(s['raw']) if s['raw'] is not None else '-',
-                         (f'{explanations._n(s["blank"])} (meas. {s["blank_seq"]})' if s['blank'] is not None else '-'),
-                         explanations._n(s['S']), _DxRaw(_dx_run(f'{s["pct"]:+.1f} %', bold=off, size=16))])
-        doc.table(rows, [1500, 900, 1200, 2600, 1600, 2300, 1900, 1200], size=16, fills=fills,
+                         (f'{explanations._n(s["blank"])} (measurement {s["blank_seq"]})' if s['blank'] is not None else '-'),
+                         explanations._n(s['S']), _DxRaw(_dx_run(f'{_plus(s["pct"])} %', bold=off, size=16))])
+        doc.table(rows, [1400, 850, 1250, 2500, 1500, 2600, 1900, 1200], size=16, fills=fills,
                   align=['right', 'left', 'center', 'left', 'right', 'right', 'right', 'right'])
         for text in el['standard_checks']:
-            doc.para([_dx_run('Standard check: ', bold=True), text])
+            doc.para(_dx_run(text, color='9A3412'))
         if el['blanks']:
             doc.para([_dx_run('Sample blanks: ', bold=True),
                       '; '.join(f'measurement {s} = {explanations._n(v)} mg/L' if v is not None else f'measurement {s}: no value'
                                 for s, v in el['blanks'])])
-        doc.para([_dx_run('Limit of this wavelength: ', bold=True), el['limit']])
-        # worked example
+        cfg = project.channels[chosen]
+        lim = cfg.dl_mg_kg if st.sample_type == core.SOLID_CALIBRATED or (solid and st.limit_policy == 'lab_stored') else cfg.dl_mg_l
+        if lim is not None:
+            lim_unit = 'mg/kg' if lim is cfg.dl_mg_kg and lim is not cfg.dl_mg_l else 'mg/L'
+            doc.para([_dx_run(f'{wording.limit_kind(cfg.limit_kind)} of this wavelength: ', bold=True), f'{explanations._n(lim)} {lim_unit}'])
+        # one complete calculation
         ex = _calc_example(el['results'])
         if ex is not None:
             r, lines, rec = ex
-            doc.heading(3, f'Worked example: {r.report_name}')
-            for k, line in enumerate(lines):
-                text = line.strip()
-                if not text:
-                    continue
-                if k == 0:
-                    doc.para(_dx_run(text, bold=True), keep_next=True)
-                else:
-                    doc.para(_dx_run(text, color='C00000') if text.startswith('CHECK') else text, style='Step')
+            doc.heading(3, f'Example: {element} in {r.report_name}')
+            found = example_rows(lines[1:], r)
+            doc.table([[a, _DxRaw(_dx_run(b, size=17, color='C00000' if b.startswith('CHECK') else None))] for a, b in found],
+                      [3000, _DX_TEXT_W - 3000], header=0, size=17)
         # every sample
         doc.heading(3, 'All samples')
         res_head = ('Result' + f' ({res_unit})')
-        factor_head = '× V/m × D' if solid else 'D'
-        rows = [['Sample', 'Meas.', 'Replicates (mg/L)', 'Replicate test', 'x̄ (mg/L)', 'Blank B', 'y = x̄ − B', 'Line used',
-                 'C (mg/L)', factor_head, res_head, 'SD', 'Reported', 'Notes']]
+        factor_head = 'V/m × dilution' if solid else 'Dilution factor'
+        rows = [['Sample', 'Measurement', 'Replicates (mg/L)', 'Outlier test', 'Mean (mg/L)', 'Sample blank', 'Mean minus blank', 'Line used',
+                 'Measured solution', factor_head, res_head, 'SD', 'Shown in the results', 'Remark']]
         fills = {}
         for r, lines, rec in el['results']:
             vals = rec.get('values') or []
@@ -684,13 +731,13 @@ def write_calculation_docx(project, analysis, path):
                 if k:
                     reps.append(_dx_run(', ', size=16))
                 reps.append(_dx_run(f'{v:.4g}', size=16, strike=(k + 1) in rem, color='C00000' if (k + 1) in rem else None))
-            notes = _calc_notes(r, rec, st.rsd_limit)
+            notes = _calc_notes(r, rec)
             name = r.report_name
             sample_cell = name
             if r.category in ('attention', 'blocked') or rec.get('above') or rec.get('removed'):
                 anchor = f'res{len(flagged)}'
                 sample_cell = doc.bookmark(anchor, _dx_run(name, size=16))
-                flagged.append((anchor, element, r, notes))
+                flagged.append((anchor, element, r, _calc_notes(r, rec, short=True)))
             if r.category == 'attention':
                 fills[len(rows)] = _DX_ATTENTION
             elif r.category == 'blocked':
@@ -706,21 +753,25 @@ def write_calculation_docx(project, analysis, path):
                          explanations._n(rec['y'], 4) if 'y' in rec else '', rec.get('segment', ''),
                          explanations._n(rec['C'], 4) if 'C' in rec else '', fac,
                          explanations._n(rec['value'], 4) if 'value' in rec else '', explanations._n(rec['sd'], 2) if rec.get('sd') is not None else '',
-                         _DxRaw(_dx_run(reported, bold=True, size=16)), '; '.join(notes)])
-        doc.table(rows, [1500, 550, 2300, 1250, 950, 950, 950, 750, 950, 750, 950, 750, 1100, 1698], size=16, fills=fills,
+                         _DxRaw(_dx_run(reported, bold=True, size=16)), ' '.join(notes)])
+        doc.table(rows, [1450, 1000, 2100, 1150, 850, 850, 850, 700, 950, 850, 950, 750, 1150, 1698], size=16, fills=fills,
                   align=['left', 'center', 'left', 'left'] + ['right'] * 3 + ['center'] + ['right'] * 5 + ['left'])
 
     # --- flagged -------------------------------------------------------------------------------
-    doc.heading(1, '3  Results to look at (flagged)', 'flagged', page_break=True)
-    if flagged:
-        doc.para('Results that need attention, were not calculated, had a replicate removed or are above the highest standard. '
-                 'Click a sample to go to its row.')
-        rows = [['Element', 'Sample', 'Wavelength', 'Reported', 'Why']]
-        for anchor, element, r, notes in flagged:
-            rows.append([element, _dx_link(anchor, r.report_name), r.channel, r.reported, '; '.join(notes)])
-        doc.table(rows, [1100, 2600, 2600, 1500, _DX_TEXT_W - 7800], size=17)
+    doc.heading(1, '3  Results to check', 'flagged', page_break=True)
+    checks_shown = wording.checks_to_show(analysis)
+    if flagged or checks_shown:
+        doc.para('These results are special in some way. Click a sample to see its calculation.' if flagged else
+                 'Some standards were not measured correctly.')
+        for el, sentence in checks_shown:
+            doc.para(sentence.replace('A standard was', f'A standard of {el} was', 1))
+        if flagged:
+            rows = [['Element', 'Sample', 'Wavelength', f'Result ({unit})', 'Remark']]
+            for anchor, element, r, notes in flagged:
+                rows.append([element, _dx_link(anchor, r.report_name), r.channel, r.reported + core.mark_symbols(r), ' '.join(notes)])
+            doc.table(rows, [1100, 2600, 2400, 1700, _DX_TEXT_W - 7800], size=17)
     else:
-        doc.para('No result was flagged.')
+        doc.para('There are no results to check.')
     doc.save(path, f'Detailed explanations - {run_name}',
              [f'{core.APP_NAME}  |  Detailed explanations  |  {run_name}'])
     return checks

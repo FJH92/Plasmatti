@@ -1,31 +1,25 @@
-DEMO DATA - INVENTED, NOT REAL MEASUREMENTS
+LIQUID DEMO - INVENTED DATA, NOT REAL MEASUREMENTS
 
-This demo session was made up for learning Plasmatti. No value comes from a real sample or
-laboratory. It is written in the same layout as a PerkinElmer Optima "replicates as csv" export,
-so it goes through the same import as real files.
+This session was invented to try Plasmatti. No number comes from a real sample.
 
-The session: standard blank, standards of 1 and 20 mg/L (Ca, Cu, Fe, K, Mg, Na, Pb, Zn), sample
-blank, ten samples, sample blank, standard blank and the two standards again. Every element is
-measured at two wavelengths, axially and radially. The instrument's sensitivity drifts by +3 %
-during the run. The measurement file names the samples "Position 1", "Position 2" and so on; the
-autosampler file gives the names.
+File
+  Water samples.csv    The measurements, in Plasmatti's own table format (see README.md).
 
-What to look for (try changing the options in step 4 "Calculation rules" and compare):
-- Mineral water (Ca 9.80) and Spring water (Ca 10.25) lie on both sides of 10 mg/L, the switch point
-  of "One standard": with that option their Ca results jump, with the calibration line they do not.
-- River water, Fe: one replicate reads 12 % high. Dixon's Q test and Grubbs' test both remove it.
-- Lake water, K: normal scatter (RSD about 3.6 %). Both tests keep every replicate (1.35 mg/L):
-  scatter alone is not an outlier.
-- Mg: the preferred wavelength reads the low standard 9 % high. "Smallest error in %" chooses the
-  second wavelength; "in mg/L" keeps the preferred one.
-- Zn: the preferred wavelength reads 8 % high, so the second choice is used.
-- Cu: the 1 mg/L standard after the samples reads about 15 % low ("Check the standards"); the Cu
-  results of the later samples come out too high because of it.
-- Process water, Cu: the instrument gave no value on the chosen wavelength (Cu 327.393 axial), so the
-  result is calculated on Cu 324.752 axial, which agrees with it on the other samples (orange).
-- Seawater 1:10, Na: above the highest standard (arrow, extrapolated).
-- Wastewater 1:10 and Seawater 1:10: the dilution is written in the name; step 3 fills it in for
-  these two samples. Wastewater Pb is "<0.13": the limit (LOQ 0.013 mg/L) is multiplied by the dilution.
-- Ultrapure water: every result below the limit (grey). Rainwater: Cu and Pb below the limit.
-- Solid samples: choose "Solid" in step 3 and use "Import a file" with the weighing sheet in this
-  folder (mass, final volume, moisture), to try mg/kg, dry mass and the limit of each sample.
+The session
+  Ten water samples. A blank and two standards (1 and 20 mg/L of Ca, Cu, Fe, K, Mg, Na, Pb and Zn) were
+  measured before and after the samples. Each element was measured at two wavelengths, axially and radially,
+  with 5 replicates. The instrument changes by 3 % during the run.
+
+What you can look at
+- River water, Fe: one replicate is 12 % too high. Grubbs' test and Dixon's Q test both remove it.
+- Lake water, K: the replicates scatter by 3.6 %, but none of them is an outlier.
+- Mineral water and Spring water, Ca: 9.8 and 10.25 mg/L. In Step 4, choose "One standard". The two results
+  change, because they are corrected with different standards.
+- Mg and Zn: the preferred wavelength is not used, because the second one is more than 10 % better.
+- Cu: after the samples, the 1 mg/L standard is 15 % too low. Plasmatti shows this in the checks.
+- Process water, Cu: the instrument gave no value at the chosen wavelength, so another one is used.
+- Seawater 1:500, Na: the result is above the highest standard and is marked with an arrow.
+- Wastewater 1:10 and Seawater 1:500: Plasmatti takes the dilution factor from the name.
+- Ultrapure water: all results are below the limit.
+
+The limits of the demo are examples. They are not valid for your instrument.

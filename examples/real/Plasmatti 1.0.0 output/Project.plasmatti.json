@@ -82807,6 +82807,7 @@
       "message": "Preference order and limits from the own limit table for every measured line.",
       "sha256": "",
       "method_name": "",
+      "table_file": "Own limit table",
       "master": "own limit table"
     },
     "standards_recognition": {
@@ -82907,7 +82908,7 @@
           "Ignore": 1
         },
         "method": "Own limit table",
-        "method_token": "06bc49272f3ac717b6c2dac734e9983edb6be2d7718c9e83f460d2fa94d17f36",
+        "method_token": "ed8f8450552e143502713a89969ccff2806ff61a9d1379219a14e41d6fbed5ff",
         "source_token": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
         "review_only": false,
         "blocks_token": "18d409136ffcb2db645d708dd8b258783db1d24aaf315646337c5872412717fe"
@@ -82938,7 +82939,7 @@
     "decision_log": [
       {
         "action": "master_table_applied",
-        "time": "2026-12-25T10:56:58.690131+00:00",
+        "time": "2026-12-26T17:57:35.157719+00:00",
         "method": "Own limit table",
         "source": "Own limit table",
         "status": "MASTER",
@@ -82952,7 +82953,7 @@
       },
       {
         "action": "preparation_confirmed",
-        "time": "2026-12-25T10:56:58.863340+00:00",
+        "time": "2026-12-26T17:57:35.349170+00:00",
         "source": "CLI",
         "reason": "",
         "sample_type": "Liquid",
