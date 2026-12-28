@@ -193,6 +193,36 @@ class Marks(unittest.TestCase):
         self.assertEqual(P.statistics_problem([1.01, 1.02, 0.98], 1.0033, .02), '')
 
 
+class NamesOfSamples(unittest.TestCase):
+    def test_dilutions(self):
+        from plasmatti import preparation
+        for name, factor, unclear in (('Lake 1:10', 10, False), ('Lake 1:2,5', 2.5, False), ('Lake 1:100 (A)', None, True),
+                                      ('Lake 1:1,000', None, True), ('Lake 100x b', None, True), ('Lake 12', None, False),
+                                      ('Max 3', None, False)):
+            self.assertEqual((preparation.dilution_mark(name)[1], preparation.unclear_dilution(name)), (factor, unclear), name)
+
+    def test_control_solutions_are_asked(self):
+        for name in ('QC01', 'CCV1', 'ICB', 'QC 2'):
+            self.assertEqual(P.classify_label(name)[0], 'Unresolved', name)
+        for name in ('Quarry 1', 'Lake'):
+            self.assertEqual(P.classify_label(name)[0], 'Sample', name)
+
+
+class TooLarge(unittest.TestCase):
+    def test_an_impossible_row(self):
+        text = ('<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" '
+                'xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet><Table><Row ss:Index="{}"><Cell ss:Index="{}">'
+                '<Data ss:Type="String">x</Data></Cell></Row></Table></Worksheet></Workbook>')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'a.xml'
+            for row, column in ((2_000_000_000, 1), (1, 2_000_000_000)):
+                path.write_text(text.format(row, column), encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, 'outside the limits'):
+                    V.read_spreadsheet_ml(path)
+            path.write_text(text.format(2, 3), encoding='utf-8')
+            self.assertEqual(V.read_spreadsheet_ml(path), [[], ['', '', 'x']])
+
+
 class SavedLayout(unittest.TestCase):
     def test_a_moved_replicate_column(self):
         rows = [['Probe', 'Linie', 'Wert', 'T1', 'T2', 'T3', 'Signal'], ['Lake', 'Ca 317.933', '1', '1', '1', '1', '91']]

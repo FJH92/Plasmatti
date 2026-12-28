@@ -151,6 +151,31 @@ class ContradictingDilutions(unittest.TestCase):
         self.assertIn('RECOMMENDED', results(project)['Lake'].marks)
 
 
+class ReplicatesAndCoverage(unittest.TestCase):
+    def test_a_result_below_the_limit_because_of_the_test(self):
+        project = session({'Lake': [0.009, 0.009, 0.009, 0.009, 0.020], 'Pond': [0.009] * 5}, limit=0.01)
+        found = results(project)
+        self.assertEqual((found['Lake'].reported, found['Lake'].category), ('<0.01', 'attention'))
+        self.assertIn('would be 0.0112 mg/L', ' '.join(found['Lake'].notes))
+        self.assertIn('only because a replicate was removed', wording.status_text(found['Lake']))
+        self.assertEqual(found['Pond'].category, 'below_limit')
+
+    def test_a_wavelength_without_most_samples_is_not_chosen(self):
+        other = 'Ca 315.887 axial'
+        project = session({f'Lake {n}': 5 for n in range(5)})
+        more = copy.deepcopy(project.readings)
+        for r in more:
+            r.channel = other
+            if r.sample_id.startswith('Ca '):
+                r.replicates = [1.01 * x for x in r.replicates]
+        for r in project.readings:
+            if r.sample_id in ('Lake 1', 'Lake 2', 'Lake 3', 'Lake 4'):
+                r.replicates, r.instrument_error = [], 'Saturated'
+        project.readings += more
+        project.channels[other] = core.ChannelSetting(other)
+        self.assertEqual(core.choose_channels(project)[0]['Ca'], other)
+
+
 class VerySmallNumbers(unittest.TestCase):
     def test_no_result_is_shown_as_zero(self):
         self.assertEqual([core.format_report(x) for x in (0.0002, 0.000049, 0.0005, 0.013, 0.0, 9.9996)],

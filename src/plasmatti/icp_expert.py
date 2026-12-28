@@ -20,6 +20,7 @@ FORMAT_NAME = 'Agilent ICP Expert worksheet (.esws)'
 RESULTS = 'ResultsNew/WithoutRecalc/Solutions/'
 CONTENTS = '[Content_Types].xml'
 LARGEST_PART = 200 * 1024 * 1024
+LARGEST_WORKSHEET = 1024 * 1024 * 1024       # all parts together, unpacked
 # The codes of the worksheet. View: 0 and 1 follow from worksheets whose line labels say "axial" and "radial"; other
 # codes (2 in instruments that measure both views at once) do not tell the view of a line, so it stays "unknown".
 VIEWS = {0: 'axial', 1: 'radial'}
@@ -49,6 +50,9 @@ class Damaged(ValueError):
 def _check_parts(archive):
     """A worksheet lists its own parts. A part that is missing, added or there twice means that the file is not as
     ICP Expert saved it, and a result could be given to the wrong sample."""
+    if sum(i.file_size for i in archive.infolist()) > LARGEST_WORKSHEET or any(
+            i.filename == CONTENTS and i.file_size > LARGEST_PART for i in archive.infolist()):
+        raise ValueError('the worksheet is too large to be read.')
     names = [n for n in archive.namelist() if n != CONTENTS and not n.endswith('/')]
     if len(names) != len(set(names)):
         raise Damaged('a part is in it twice')

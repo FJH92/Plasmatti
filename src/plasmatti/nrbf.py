@@ -153,6 +153,8 @@ class _Reader:
                 raise NrbfError('The data end too early.')
             if got is None:
                 continue
+            if isinstance(got, _Nulls) and got.count > count - len(out):
+                raise NrbfError('A list has an impossible length.')
             out.extend([None] * got.count if isinstance(got, _Nulls) else [got])
         return out
 

@@ -256,6 +256,8 @@ def classify_label(label, lib=None):
             return 'Unresolved', None, '?', {}, f'Ambiguous prepared level "{match.group(1)}" in the label; enter the actual concentration.'
         scope, factors, evidence = importers.standard_scope(label, lib)
         return 'Standard', level, scope, factors, evidence
+    if re.match(r'(?:qc|ccv|icv|ccb|icb|lcs)[\s_-]*\d*\b', low):          # "QC01", "CCV1": control solutions of a laboratory
+        return 'Unresolved', None, '?', {}, 'QC-like label needs its actual identity/concentration'
     if re.search(r'\b(?:standard|std|qc|check|blank|control|crm|spike)\b|cms[-\s]*1|ss[-\s]*0\d{5}|ims[-\s]*104', low):
         return 'Unresolved', None, '?', {}, 'QC-like label needs its actual identity/concentration'
     return 'Sample', None, '?', {}, 'Unknown-sample label; verify mapping and bracketing'

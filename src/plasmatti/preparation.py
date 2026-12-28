@@ -35,7 +35,7 @@ from . import importers
 # A dilution written at the end of a name: "1:10", "100x", "100 x", "x100", also in brackets ("(100x)").
 # The mark must stand apart from the rest of the name, so "K382" or "MgCl2 1:2 HNO3+H2O2" are not marks.
 DILUTION_MARK_RE = re.compile(
-    r'(?:^|(?<=[\s(\[]))[(\[]?\s*(?:(?<!\d)1\s*:\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*[x\u00d7]|[x\u00d7]\s*(\d+(?:\.\d+)?))'
+    r'(?:^|(?<=[\s(\[]))[(\[]?\s*(?:(?<!\d)1\s*:\s*(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s*[x\u00d7]|[x\u00d7]\s*(\d+(?:[.,]\d+)?))'
     r'\s*[)\]]?\s*$', re.IGNORECASE)
 
 
@@ -46,10 +46,21 @@ def dilution_mark(name: str):
     m = DILUTION_MARK_RE.search(text)
     if not m or not text[:m.start()].strip():
         return text, None
-    value = float(next(g for g in m.groups() if g is not None))
+    number = next(g for g in m.groups() if g is not None)
+    if re.search(r',\d{3}$', number):                       # "1:1,000" can mean 1 or 1000
+        return text, None
+    value = float(number.replace(',', '.'))
     if not (value > 1 and math.isfinite(value)):
         return text, None
     return text[:m.start()].strip(), value
+
+
+DILUTION_HINT_RE = re.compile(r'(?<![\w.,])(?:1\s*:\s*\d|\d+(?:[.,]\d+)?\s*[x\u00d7](?!\w))', re.IGNORECASE)
+
+
+def unclear_dilution(name: str) -> bool:
+    """True when a name holds something like a dilution that is not read as one: "Lake 1:100 (A)", "Lake 1:1,000"."""
+    return dilution_mark(name)[1] is None and bool(DILUTION_HINT_RE.search(str(name or '')))
 
 
 def dilution_suggestion(name: str) -> Optional[float]:

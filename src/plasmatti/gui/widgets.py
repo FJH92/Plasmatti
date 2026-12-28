@@ -1305,7 +1305,8 @@ RULE_DETAILS = {
         '## Changes during the session\n'
         'If the blanks and standards were measured before and after the samples, Plasmatti also corrects the changes between them. A '
         'sample close to the first standards is corrected mostly with the first standards. If they were measured only on one side of '
-        'the samples, Plasmatti uses these values for all samples and cannot correct the changes.\n'
+        'the samples, Plasmatti uses these values for all samples and cannot correct the changes. Plasmatti calculates with the number of the '
+        'measurement and not with the clock time, so a long pause during the session is not corrected exactly.\n'
         'If there is only one standard concentration, the line goes through the blank and this standard.\n'
         '## Formulas\n'
         'i is the place of the sample in the session, a and b are the places of the blanks or standards before and after it, x̄ is the '
@@ -1348,8 +1349,7 @@ RULE_DETAILS = {
         '| n | ' + ' | '.join(map(str, _G)) + '\n'
         '| G | ' + ' | '.join(_G.values()) + '\n'
         '| Q | ' + ' | '.join(_Q.values()) + '\n'
-        'If no replicate is removed, Plasmatti uses the mean and the SD of the instrument if the file contains them, because the '
-        'instrument uses more digits.\n'
+        'If no replicate is removed, Plasmatti uses the mean and the SD of the instrument if the file contains them.\n'
         "References: Grubbs' test, Grubbs, Technometrics 11 (1969) 1; Dixon's Q test, Rorabacher, Analytical Chemistry 63 (1991) 139.")),
     'channel_score': ('How should Plasmatti choose the wavelength of each element?', (
         'The instrument measures an element at one or more wavelengths. Plasmatti calculates how wrong the standards are at each '
@@ -1367,11 +1367,11 @@ RULE_DETAILS = {
         'than the low standard.\n'
         '## Preferred wavelength\n'
         'Your limit table can give each wavelength a priority. 1 is the preferred wavelength, and 2 is the second choice. When the '
-        'standards measured with the samples are used, Plasmatti keeps the preferred wavelength, unless the second choice is better by '
-        'more than the percentage on the page. The default is 10 %.\n'
+        'standards measured with the samples are used, Plasmatti keeps the preferred wavelength, unless its error is higher than '
+        'the error of the second choice by more than the percentage on the page. The default is 10 %.\n'
         '## Which wavelengths can be used?\n'
-        'A wavelength is used only if the instrument measured its standards. With the calibration standards, a wavelength without a value for more than '
-        'half of the samples is not used if another one has values.\n'
+        'A wavelength is used only if the instrument measured its standards. A wavelength without a value for more than half of the samples is '
+        'not used if another one has values.\n'
         'You can also choose a wavelength yourself. Click "2. Questions" on the left and then "Wavelengths and limits".\n'
         '## Formulas\n'
         'L is the known concentration of a standard, S is its reading, and N is the number of readings.\n'
@@ -1517,7 +1517,7 @@ class RulesPanel(QWidget):
                 self.margin_row = QWidget()
                 row = QHBoxLayout(self.margin_row)
                 row.setContentsMargins(0, 0, 0, 0)
-                row.addWidget(QLabel('Keep the preferred wavelength, unless another one is better by more than'))
+                row.addWidget(QLabel('Keep the preferred wavelength, unless its error is higher than that of the second choice by more than'))
                 self.margin_box = QSpinBox()
                 self.margin_box.setRange(0, 100)
                 self.margin_box.setSingleStep(5)
@@ -2798,6 +2798,8 @@ class PreparationPanel(QWidget):
     def _source_text(self, seq):
         src = self.sources.get(seq, {})
         dilution, mass = src.get('dilution', ''), src.get('mass', '') if self.solid.isChecked() else ''
+        if not dilution and self.project and preparation.unclear_dilution(self.project.assignments[seq].sample_id):
+            dilution = 'the name may show a dilution. Check the factor.'
         if not dilution or not mass or dilution == mass:
             text = mass or dilution
         else:

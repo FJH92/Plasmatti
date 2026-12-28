@@ -62,7 +62,7 @@ GENERIC_ELEMENTS = {
 
 # Result-status categories shared by GUI, CLI and export.
 ATTENTION_FLAGS = ('HIGH_RSD', 'HIGH_CORRECTED_RSD', 'NEGATIVE', 'SUMMARY_ONLY', 'MISSING_SD', 'REVIEW', 'ONE_STANDARD', 'OTHER_WAVELENGTH', 'OTHER_BLANK',
-                   'DILUTIONS_DIFFER')
+                   'DILUTIONS_DIFFER', 'BELOW_BY_TEST')
 NOT_CALCULATED = 'Not calculated'          # shown in place of the number
 CATEGORY_LABELS = {'ok': 'OK', 'below_limit': 'Below reporting limit',
                    'attention': 'Needs attention', 'blocked': 'Blocked (not calculated)'}
@@ -1457,6 +1457,7 @@ def choose_channels(project: Project, context: Optional[CorrectionContext] = Non
             warnings.append(f'{element}: explicit channel override {manual[0]}.')
             continue
         usable = [c for c in channels if scores[c] is not None]
+        usable = _with_sample_values(project, usable) if usable else usable
         if calibration:
             # without correction a wavelength does not need the standards measured with the samples
             best = _choose_on_calibration(project, channels, channels if uncorrected else usable, calibration)
@@ -1964,6 +1965,7 @@ def analyze(project: Project) -> Analysis:
                 mult *= volume / mass
             kind = cfg.limit_kind or 'DL'
             limit_notes = []
+            all_kept = None                   # the result with all replicates, when the test removed one
             if calibrated_solid:
                 limit = cfg.dl_mg_kg              # a limit in the solid, as the instrument's concentrations
             elif solid and project.settings.limit_policy == 'lab_stored':
@@ -1984,7 +1986,8 @@ def analyze(project: Project) -> Analysis:
             if project.settings.replicate_rule in REPLICATE_RULES and d['removed'] and not excluded_replicates(assn, ch):
                 d0 = _correct_sample(r, project, book, first, last, ctx, allow_removal=False)
                 test = replicate_test_name(project.settings.replicate_rule)
-                if limit is not None and d0['mean'] * mult < limit:
+                all_kept = d0['mean'] * mult
+                if limit is not None and all_kept < limit:
                     d = d0
                     d['notes'].append(f'Below the limit: {test} not applied; all replicates kept.')
             cand = {k: d.get(k) for k in ('low_candidate', 'high_candidate', 'threshold')}
@@ -2022,6 +2025,10 @@ def analyze(project: Project) -> Analysis:
                 below = value < limit
                 if below:
                     flags.append('BELOW_' + kind)
+                    if all_kept is not None and all_kept >= limit:
+                        flags.append('BELOW_BY_TEST')
+                        notes.append(f'With all replicates, the result would be {all_kept:.4g} {"mg/kg" if solid else "mg/L"}, which is '
+                                     'not below the limit. Check the replicates.')
             if not below:
                 if sd_corr is not None and avg_corr and 100 * sd_corr / abs(avg_corr) > CORRECTED_RSD_LIMIT:
                     # the replicates agree as measured, but after the blank is subtracted the result is imprecise

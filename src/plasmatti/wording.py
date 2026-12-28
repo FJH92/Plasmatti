@@ -64,6 +64,8 @@ def special_texts(r, all_marks=True):
             out.append('Corrected with the other standard blank')
         elif f == 'OTHER_WAVELENGTH':
             out.append(f'Calculated at another wavelength ({r.channel})')
+        elif f == 'BELOW_BY_TEST':
+            out.append('It is below the limit only because a replicate was removed')
         elif f == 'DILUTIONS_DIFFER':
             out.append('The dilutions differ by more than 10 %')
         elif f == 'REVIEW':

@@ -396,7 +396,7 @@ def _calc_formulas(doc, project, analysis, solid, dry, unit):
                  "Student's t with n − 2 degrees of freedom (Grubbs, Technometrics 11 (1969) 1–21).")
     if any(getattr(a, 'replicate_exclusions', None) for a in project.assignments.values()):
         doc.para('Replicates that were removed by hand are listed with the reason. For these results, the test is not used.')
-    doc.para('If no replicate was removed, Plasmatti uses the mean and the SD from the instrument, because they have more digits.')
+    doc.para('If no replicate was removed, Plasmatti uses the mean and the SD from the instrument.')
 
     if model == 'instrument':
         doc.heading(2, 'Step 2: Sample blank')
@@ -467,7 +467,7 @@ def _calc_formulas(doc, project, analysis, solid, dry, unit):
             doc.math(_mt('error') + _mt(' = ') + _mf(_mt('1'), _mr('N')) + _mt(' Σ ')
                      + _md(_mr('S') + _mt(' − ') + _mr('L'), '|', '|') + _mt('  mg/L'))
         if any(c.preference_order is not None for c in project.channels.values()):
-            doc.para('Your preferred wavelength (priority 1) is kept, unless a wavelength with priority 2 is better by more than '
+            doc.para('Your preferred wavelength (priority 1) is kept, unless its error is higher than that of a wavelength with priority 2 by more than '
                      f'{explanations._n(100 * st.relative_preference_tolerance)} %.')
 
 

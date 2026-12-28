@@ -174,7 +174,7 @@ def read_spreadsheet_ml(path):
     if b'<!DOCTYPE' in raw[:20000] or b'<!ENTITY' in raw:
         raise ValueError(f'{p.name}: the XML file declares a document type or entities, which Plasmatti does not read.')
     ss = '{%s}' % SPREADSHEET_ML
-    rows, in_sheet, done, percent = [], False, False, set()
+    rows, in_sheet, done, percent, cells = [], False, False, set(), 0
     for event, el in ET.iterparse(io.BytesIO(raw), events=('start', 'end')):
         if done:
             break
@@ -190,12 +190,16 @@ def read_spreadsheet_ml(path):
         elif event == 'end' and in_sheet and el.tag == ss + 'Row':
             at = el.get(ss + 'Index')
             if at is not None:
+                if int(at) > tables.MAX_SHEET_ROWS:
+                    raise ValueError(f'{p.name}: a row is outside the limits of an Excel sheet, so the file is damaged.')
                 while len(rows) < int(at) - 1:
                     rows.append([])
             row = []
             for cell in el.findall(ss + 'Cell'):
                 at = cell.get(ss + 'Index')
                 if at is not None:
+                    if int(at) > tables.MAX_SHEET_COLUMNS:
+                        raise ValueError(f'{p.name}: a cell is outside the limits of an Excel sheet, so the file is damaged.')
                     while len(row) < int(at) - 1:
                         row.append('')
                 data = cell.find(ss + 'Data')
@@ -214,7 +218,10 @@ def read_spreadsheet_ml(path):
                 row.append(value)
                 merge = cell.get(ss + 'MergeAcross')
                 if merge:
-                    row.extend([''] * int(merge))
+                    row.extend([''] * min(int(merge), tables.MAX_SHEET_COLUMNS))
+            cells += len(row)
+            if cells > tables.MAX_SHEET_CELLS:
+                raise ValueError(f'{p.name}: the sheet is too large to be read.')
             rows.append(row)
             el.clear()
     if not in_sheet:

@@ -179,8 +179,8 @@ def _rules_text(w, project, solid, dry, unit):
         w('             G = |suspect - x̄| / s; the suspect is removed only if G > G_crit')
         w('             (4 replicates 1.481, 5: 1.715, 6: 1.887, 7: 2.020, 8: 2.127, 10: 2.290). One test only.')
         w('             With a limit, the test is used only for results at or above it.')
-    w('             If nothing is removed, the instrument\'s own mean and SD are used (they have more digits')
-    w('             than the exported replicates); otherwise x̄ and s are recalculated from the kept replicates.')
+    w('             If nothing is removed, the instrument\'s own mean and SD are used;')
+    w('             otherwise x̄ and s are recalculated from the kept replicates.')
     if model == 'instrument':
         w('  Correction: none. C = x̄, the concentration from the instrument\'s own calibration. The sample blanks and the')
         w('             standards measured before and after the samples are only checked: a standard more than '
