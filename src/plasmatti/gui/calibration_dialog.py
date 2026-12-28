@@ -79,7 +79,7 @@ class CalibrationDialog(QDialog):
     def __init__(self, project, curves, wrong, parent=None):
         """wrong: calibration.wrong_standards() of the project."""
         super().__init__(parent)
-        self.setWindowTitle('Correct the calibration')
+        self.setWindowTitle('Correct the calibration of the instrument')
         self.resize(1000, 700)
         self.project = copy.deepcopy(project)
         self.base = calibration.without_correction(calibration.instrument_project(project))
@@ -93,7 +93,7 @@ class CalibrationDialog(QDialog):
                           for e in elements}
         elements.sort(key=lambda e: not self.proposals[e])              # the elements with a proposal first
         v = QVBoxLayout(self)
-        widgets.help_row(v, self, 'Click a standard in the plot or in the left table to leave it out. Click it again to use it.', 'Correct the calibration', HELP)
+        widgets.help_row(v, self, 'Click a standard in the plot or in the left table to leave it out. Click it again to use it.', 'Correct the calibration of the instrument', HELP)
         row = QHBoxLayout()
         self.element_box = QComboBox()
         self.channel_box = QComboBox()

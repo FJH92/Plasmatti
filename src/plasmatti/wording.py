@@ -210,13 +210,19 @@ def first_lines(project):
 
 # --- rules, session and history ---------------------------------------------------------------------------------
 
-CORRECTIONS = {'two_point': 'Calibration line', 'single_standard': 'One standard', 'candidates': 'One standard',
-               'instrument': 'No correction'}
+CORRECTIONS = {'two_point': 'With the blank and both standards', 'single_standard': 'With the blank and one standard',
+               'candidates': 'With the blank and one standard', 'instrument': 'No correction'}
 
 
 def correction_words(settings):
     """The rule for the correction, as in Step 4."""
     return CORRECTIONS.get(settings.correction_model, settings.correction_model)
+
+
+def correction_phrase(model):
+    """The same inside a sentence, for example 'correction with the blank and both standards'."""
+    text = CORRECTIONS.get(model, model or '')
+    return 'correction ' + text[:1].lower() + text[1:] if text.startswith('With') else text[:1].lower() + text[1:]
 
 
 def outlier_words(settings, limits=True):
@@ -345,7 +351,7 @@ def event_sentence(project, event):
     sample = lambda q: getattr(project.assignments.get(q), 'sample_id', None) or f'measurement {q}'
     if action == 'calculation_rules':
         rules = event.get('rules', {})
-        words = [CORRECTIONS.get(rules.get('correction_model'), ''),
+        words = [correction_phrase(rules.get('correction_model')),
                  core.replicate_test_name(rules.get('replicate_rule')) if rules.get('auto_filter', True) else 'all replicates kept',
                  'calibration standards' if rules.get('channel_score') == 'calibration' else 'standards measured with the samples']
         text = ', '.join(w for w in words if w)
@@ -461,7 +467,7 @@ def calibration_sentence(record):
 
 def alarm_html(wrong, can_correct=True, most=4):
     """The alarm in Step 4 for "No correction" (HTML): which known standards read wrong, and what this means."""
-    lines = []
+    lines, first = [], wrong[0]
     for x in wrong[:most]:
         lines.append(f'{html.escape(x["element"])}: known {x["level"]:g} mg/L, measured {x["reading"]:.3g} mg/L '
                      f'({abs(x["pct"]):.0f} % {"higher" if x["pct"] > 0 else "lower"})')
@@ -472,16 +478,14 @@ def alarm_html(wrong, can_correct=True, most=4):
     return ('<b>With "No correction", your results may be wrong, because some standards differ by more than 10 % from their known '
             'concentrations:</b>'
             '<ul style="margin-top:2px; margin-bottom:2px;">' + ''.join(f'<li>{x}</li>' for x in lines) +
-            '</ul>Your samples were measured in the same way, so they may have a similar error.' + (
-                '<br><b>What you can do:</b> select "Calibration line", and Plasmatti corrects the results with the standards. Or correct the '
-                'calibration of the instrument.' if can_correct else
-                '<br><b>What you can do:</b> select "Calibration line", and Plasmatti corrects the results with the standards.'))
+            f'</ul>Your samples may have the same error. For example, your {html.escape(first["element"])} results may also be about '
+            f'{abs(first["pct"]):.0f} % too {"high" if first["pct"] > 0 else "low"}.')
 
 
 def alarm_text(wrong):
     """The alarm for "No correction" as plain text, with all elements (command line and reports)."""
     return ('With "No correction", the results may be wrong, because some standards differ by more than 10 % from their known concentrations: '
-            + '; '.join(f'{x["element"]} {x["pct"]:+.0f} %' for x in wrong) + '. The samples may have a similar error.')
+            + '; '.join(f'{x["element"]} {x["pct"]:+.0f} %' for x in wrong) + '. The samples may have the same error.')
 
 
 def changes_by_hand(project, analysis=None):

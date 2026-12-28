@@ -2410,7 +2410,7 @@ class AdvancedToolsDialog(QDialog):
         if sides and rule == 'instrument':
             text += 'You chose "No correction", so the samples lie on the dotted line.'
         elif sides and rule in ('single_standard', 'candidates'):
-            text += 'You chose "One standard", so a sample can lie beside the lines.'
+            text += 'You chose "With the blank and one standard", so a sample can lie beside the lines.'
         self.cor_text.setText(text)
 
     def show_drift(self):
@@ -3193,7 +3193,7 @@ class ExportPage(Page):
                        f'<td align="right"><b>{counts.get(k, 0)}</b></td></tr>' for k in ('ok', 'below_limit', 'attention', 'blocked')
                        if limits or k != 'below_limit')
         used = wording.wavelength_words(self.project, a).split(',')[0] if a else ''
-        rules = [wording.correction_words(st), wording.outlier_words(st).split(',')[0], 'wavelengths chosen with the ' + used]
+        rules = [wording.correction_phrase(st.correction_model), wording.outlier_words(st).split(',')[0], 'wavelengths chosen with the ' + used]
         rules = ', '.join([rules[0]] + [x if x.startswith(('Grubbs', 'Dixon')) else x[:1].lower() + x[1:] for x in rules[1:]])
         rules = rules[:1].lower() + rules[1:]
         rules = rules.replace('the Calibration', 'the calibration').replace('the Standards', 'the standards')

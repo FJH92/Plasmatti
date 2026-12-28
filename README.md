@@ -250,9 +250,9 @@ Marks in the results:
 
 ## Calculation rules
 
-The rules and their formulas are explained in Step 4 ("How it works") and in the exported Word document. The most important details are listed here.
+The rules and their formulas are explained in Step 4 ("Explain these choices") and in the exported Word document. The most important details are listed here.
 
-* **Correction.** By default, the blank, the low standard and the high standard are used together (calibration line). You can also use only one standard for each result, or no correction. Blanks and standards measured before and after a sample are interpolated by the place of the sample in the session.
+* **Correction.** By default, the blank, the low standard and the high standard are used together. You can also use the blank and only one standard for each result, or no correction. Blanks and standards measured before and after a sample are interpolated by the place of the sample in the session.
 * **Wrong calibration of the instrument.** Without a correction, a wrong calibration of the instrument can give wrong results. If a standard differs by more than 10 % from its known concentration, Plasmatti shows this in Step 4 when you choose "No correction". If the file contains the calibration, you can leave out wrong calibration standards. Plasmatti makes a proposal: as few standards as possible are left out so that the standards measured with the samples are within 10 %, and at least three standards stay. You decide. Then the line is fitted again, and all results of the element are calculated again. The values of the instrument are kept in the project, and the reports name the standards that were left out.
 * **Blanks and standards on one side.** The rules are the same for every instrument. If the blanks or the standards were measured only before or only after the samples, Plasmatti asks you if this is correct. Then these values are used for all samples, and changes of the instrument cannot be corrected. One standard concentration is enough. An element without a standard is not calculated.
 * **More than one block of samples.** If standards were measured between the samples, each sample is corrected with the standards nearest before and after it.

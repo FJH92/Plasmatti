@@ -1,4 +1,4 @@
-"""The examples in "How it works" (Step 4) and in the instructions are what the program calculates."""
+"""The examples in "Explain these choices" (Step 4) and in the instructions are what the program calculates."""
 import tempfile
 import unittest
 from pathlib import Path

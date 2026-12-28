@@ -1250,7 +1250,7 @@ RULES_HELP = (
     '1. Add your limit table if you have one.\n'
     '2. Check the three questions. The defaults are already selected. Change them only if you have a reason.\n'
     '3. Click Next.\n'
-    'Click "How it works" to see how a rule works, with an example and the formulas.\n'
+    'Click "Explain these choices" to read more about the choices, with an example and the formulas.\n'
     '## The limits\n'
     'The limit (LOQ) is the lowest concentration that you can measure well. It is different for each instrument and wavelength, so '
     'Plasmatti does not know it. Your table needs one row for each wavelength, with the limit in mg/L of the measured solution. '
@@ -1270,18 +1270,18 @@ RULES_HELP = (
 _G = {n: f'{core.grubbs_critical(n):.3f}' for n in (4, 5, 6, 7, 8, 9, 10)}
 _Q = {n: f'{core.DIXON_Q95[n]:.3f}' for n in (4, 5, 6, 7, 8, 9, 10)}
 RULE_DETAILS = {
-    'correction_model': ('How are the results corrected?', (
+    'correction_model': ('How do you want to correct the results?', (
         'An instrument does not measure perfectly, and it changes a little during a session. Therefore, blanks and standards are '
         'measured with the samples. A standard is a solution with a known concentration. Plasmatti uses them to correct the '
         'samples.\n'
         '## An example\n'
         'The low standard contains 1 mg/L, and the instrument measures 1.10 mg/L. The high standard contains 20 mg/L, and the '
         'instrument measures 21.0 mg/L. For a sample, the instrument measures 10.0 mg/L. The blank is zero.\n'
-        '## Calibration line (default)\n'
+        '## With the blank and both standards (default)\n'
         'Plasmatti draws a line through the blank, the low standard and the high standard. It uses this line to correct the sample. '
         'The result of the example is 9.50 mg/L. All standards are used, so the results have no jump between low and high '
         'concentrations.\n'
-        '## One standard\n'
+        '## With the blank and one standard\n'
         'Plasmatti uses only one standard for each result. If the instrument measured at most half of the high standard, it uses the '
         'low standard. Otherwise, it uses the high standard. In the example, the low standard reads 10 % too high, so the result is '
         '10.0 / 1.10 = 9.09 mg/L.\n'
@@ -1290,7 +1290,7 @@ RULE_DETAILS = {
         'standards, and it marks a result if a standard is more than 10 % wrong or if the sample blank is not close to zero.\n'
         '## If the calibration of the instrument is wrong\n'
         'Without a correction, a wrong calibration of the instrument can give wrong results. Plasmatti shows this below "No correction" '
-        'when a standard differs by more than 10 % from its known concentration. You can then select "Calibration line", or you can '
+        'when a standard differs by more than 10 % from its known concentration. You can then correct the results with the standards, or you can '
         'correct the calibration. For this, Plasmatti proposes which calibration standards to leave out, and you decide. This is possible '
         'only if the file contains the calibration of the instrument, for example a WinLab32 database.\n'
         '## Changes during the session\n'
@@ -1305,13 +1305,13 @@ RULE_DETAILS = {
         '| Sample without the blank | y = x̄ − B(i)\n'
         '| Standard at the sample | S(i) = S(a) + (i − a) / (b − a) × (S(b) − S(a))\n'
         'S is the reading of a standard after its own blank is subtracted. S1 belongs to L1, and S2 belongs to L2.\n'
-        '| Calibration line, y ≤ S1(i) | C = y × L1 / S1(i)\n'
-        '| Calibration line, y > S1(i) | C = L1 + (y − S1(i)) / m,   m = (S2(i) − S1(i)) / (L2 − L1)\n'
+        '| Both standards, y ≤ S1(i) | C = y × L1 / S1(i)\n'
+        '| Both standards, y > S1(i) | C = L1 + (y − S1(i)) / m,   m = (S2(i) − S1(i)) / (L2 − L1)\n'
         '| One standard | C = y × L / S(i),   with L1 if x̄ ≤ L2 / 2, otherwise with L2\n'
         '| No correction | C = x̄\n'
         'The standard deviation (SD) is corrected with the same line or standard. If the replicates of one sample lie on both sides of '
         'S1(i), each replicate is corrected first, and then the mean and the SD are calculated.')),
-    'replicates': ('Are outlying replicates removed?', (
+    'replicates': ('What should Plasmatti do with outlying replicates?', (
         'The instrument measures each solution several times. These measurements are called replicates. Sometimes one of them is '
         'wrong, for example because of a bubble. A test can find such a replicate, and Plasmatti removes it.\n'
         '## An example\n'
@@ -1341,18 +1341,18 @@ RULE_DETAILS = {
         'If no replicate is removed, Plasmatti uses the mean and the SD of the instrument if the file contains them, because the '
         'instrument uses more digits.\n'
         "References: Grubbs' test, Grubbs, Technometrics 11 (1969) 1; Dixon's Q test, Rorabacher, Analytical Chemistry 63 (1991) 139.")),
-    'channel_score': ('How is the wavelength chosen?', (
+    'channel_score': ('How should Plasmatti choose the wavelength of each element?', (
         'The instrument measures an element at one or more wavelengths. Plasmatti calculates how wrong the standards are at each '
         'wavelength, and it uses the wavelength with the smallest average error for the results.\n'
         '## An example\n'
         'The standards contain 1, 5 and 20 mg/L. Wavelength A reads 1.02, 5.05 and 20.1 mg/L. The errors are 2, 1 and 0.5 %, and the '
         'average is 1.2 %. Wavelength B reads 1.06, 5.10 and 20.2 mg/L, and its average error is 3.0 %. Plasmatti uses wavelength A.\n'
-        '## Calibration standards (default)\n'
+        '## With the calibration standards of the instrument (default)\n'
         'These are the standards that the instrument used for its own calibration. Only some files contain them, for example the '
         'database of WinLab32. For other files, Plasmatti uses the standards measured with the samples and tells you.\n'
-        '## Standards measured with the samples, error in %\n'
+        '## With the standards measured with your samples, error in %\n'
         'These are the standards before and after the samples. The low and the high standard have the same weight.\n'
-        '## Standards measured with the samples, error in mg/L\n'
+        '## With the standards measured with your samples, error in mg/L\n'
         'The same standards are used, but the error is not divided by the concentration. Therefore, the high standard has more weight '
         'than the low standard.\n'
         '## Preferred wavelength\n'
@@ -1428,26 +1428,27 @@ class RulesPanel(QWidget):
 
     # -- layout --
     def _options(self, st):
-        corr = [('two_point', 'Calibration line (default)', 'The blank, the low standard and the high standard are used together.'),
-                ('single_standard', 'One standard',
+        corr = [('two_point', 'With the blank and both standards (default)',
+                 'Plasmatti draws a line through the blank, the low standard and the high standard, and corrects each result with it.'),
+                ('single_standard', 'With the blank and one standard',
                  'Low results are corrected with the low standard, and high results with the high standard.'),
                 ('instrument', 'No correction',
-                 'The results of the instrument are used as they are. The blanks and standards are only checked.')]
+                 'The results of the instrument are not changed. The blanks and standards only show if the results may be wrong.')]
         if st.correction_model == 'candidates':
-            corr.append(('candidates', 'One standard, and Plasmatti asks you', 'Plasmatti asks which standard to use when both are possible.'))
+            corr.append(('candidates', 'With the blank and one standard, and Plasmatti asks you', 'Plasmatti asks which standard to use when both are possible.'))
         return [
-            ('correction_model', 'Are the results corrected with the blanks and standards?', corr),
-            ('replicates', 'Are outlying replicates removed?', [
-                ('grubbs', "Grubbs' test, 95 % (default)", 'One replicate is removed if it is too far from the mean.'),
-                ('dixon', "Dixon's Q test, 95 %", 'One replicate is removed if it is too far from the nearest replicate.'),
-                ('off', 'Keep all replicates', 'No replicate is removed.')]),
-            ('channel_score', 'How is the wavelength chosen?', [
-                ('calibration', 'Calibration standards (default)',
-                 'The wavelength with the smallest error in the calibration of the instrument is used.'),
-                ('percent', 'Standards measured with the samples, error in %',
-                 'The wavelength with the smallest error for these standards is used.'),
-                ('mg_l', 'Standards measured with the samples, error in mg/L',
-                 'The same, but the high standard counts more than the low one.')]),
+            ('correction_model', 'How do you want to correct the results?', corr),
+            ('replicates', 'What should Plasmatti do with outlying replicates?', [
+                ('grubbs', "Remove them with Grubbs' test (default)", 'A replicate is removed if it is too far from the mean of all replicates.'),
+                ('dixon', "Remove them with Dixon's Q test", 'A replicate is removed if it is too far from the nearest replicate.'),
+                ('off', 'Keep all replicates', 'The mean is calculated from all replicates.')]),
+            ('channel_score', 'How should Plasmatti choose the wavelength of each element?', [
+                ('calibration', 'With the calibration standards of the instrument (default)',
+                 'These standards were used to calibrate the instrument. The wavelength with the smallest error in % is used.'),
+                ('percent', 'With the standards measured with your samples, error in %',
+                 'The wavelength with the smallest error in % is used. The low and the high standard count the same.'),
+                ('mg_l', 'With the standards measured with your samples, error in mg/L',
+                 'The wavelength with the smallest error in mg/L is used. The high standard counts more than the low one.')]),
         ]
 
     def _build(self, st):
@@ -1460,11 +1461,11 @@ class RulesPanel(QWidget):
         for n, (key, title, options) in enumerate(self._options(st)):
             frame, v, label = PreparationPanel._card()
             label.setText(f'{n + 1}. {title}')
-            if key in RULE_DETAILS:                 # "How it works": the method in full, with formulas and an example
+            if key in RULE_DETAILS:                 # "Explain these choices": the method in full, with formulas and an example
                 v.removeWidget(label)
                 head = QHBoxLayout()
                 head.addWidget(label, 1)
-                more = QPushButton('How it works')
+                more = QPushButton('Explain these choices')
                 more.setStyleSheet('font-size:13px; padding:3px 10px;')
                 more.clicked.connect(lambda _=False, k=key: show_help(self, *RULE_DETAILS[k], extras=False))
                 head.addWidget(more, 0, Qt.AlignTop)
@@ -1486,9 +1487,8 @@ class RulesPanel(QWidget):
             group = QButtonGroup(frame)
             grid = QGridLayout()
             grid.setHorizontalSpacing(18)
-            grid.setVerticalSpacing(5)
-            grid.setColumnMinimumWidth(0, 340)
-            grid.setColumnStretch(1, 1)
+            grid.setVerticalSpacing(1)
+            grid.setColumnStretch(0, 1)
             for line, (value, text, note) in enumerate(options):
                 radio = QRadioButton(text)
                 radio.setProperty('value', value)
@@ -1496,8 +1496,9 @@ class RulesPanel(QWidget):
                 hint = QLabel(note)
                 hint.setWordWrap(True)
                 hint.setStyleSheet('color:#475569;')
-                grid.addWidget(radio, line, 0)
-                grid.addWidget(hint, line, 1)
+                grid.addWidget(radio, 2 * line, 0)
+                hint.setContentsMargins(25, 0, 0, 5)
+                grid.addWidget(hint, 2 * line + 1, 0)
                 self.option_buttons[(key, value)] = radio
             v.addLayout(grid)
             if key == 'correction_model':
@@ -1537,9 +1538,9 @@ class RulesPanel(QWidget):
         self.alarm_text.setStyleSheet('color:#7C2D12;')
         av.addWidget(self.alarm_text)
         row = QHBoxLayout()
-        self.use_line_btn = QPushButton('Select "Calibration line"')
+        self.use_line_btn = QPushButton('Correct with the standards')
         self.use_line_btn.clicked.connect(lambda: self.option_buttons[('correction_model', 'two_point')].setChecked(True))
-        self.correct_btn = QPushButton('Correct the calibration')
+        self.correct_btn = QPushButton('Correct the calibration of the instrument')
         self.correct_btn.clicked.connect(self.correct_calibration)
         row.addWidget(self.use_line_btn)
         row.addWidget(self.correct_btn)
