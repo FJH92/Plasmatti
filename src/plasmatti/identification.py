@@ -14,6 +14,7 @@ import unicodedata
 from statistics import median
 
 from . import resources
+from . import calibration
 from . import core
 from . import methods
 from . import spectra
@@ -98,12 +99,12 @@ def identity_signature(project):
     windows = (getattr(project, 'extra_fields', None) or {}).get(spectra.SPECTRAL_KEY) or {}
     for r in sorted(project.readings, key=lambda r: (r.sequence, r.channel)):
         rec = windows.get(r.channel)
-        old = rec['original'].get(str(r.sequence)) if rec else None
+        old = rec['original'].get(str(r.sequence)) if rec else calibration.original_values(project, r)
         if old is None:
             values = [r.replicates, r.instrument_mean, r.instrument_sd, r.instrument_rsd, r.calibration_mean, r.import_notes]
         else:
             values = [old['replicates'], old['instrument_mean'], old['instrument_sd'], old['instrument_rsd'],
-                      old['calibration_mean'], [n for n in r.import_notes if n != rec['note']]]
+                      old['calibration_mean'], [n for n in r.import_notes if not rec or n != rec['note']]]
         h.update(json.dumps([r.sequence, r.position, r.sample_id, r.channel, values[0], values[1],
                              values[2], values[3], r.instrument_error, r.source, r.acquisition_time,
                              r.replicate_times, r.exported_replicate_count, values[4], r.sequence_inferred,

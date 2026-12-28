@@ -7,6 +7,7 @@ import hashlib
 import math
 import struct
 
+from . import calibration
 from . import core
 from . import winlab_db
 
@@ -25,6 +26,14 @@ def _same_grid(grid, start, step):
             and abs(float(step) - float(grid['step'])) <= 1e-9 * abs(float(grid['step']))
     except (TypeError, ValueError):
         return False
+
+
+def _unit_factor(m):
+    """Calibration units to sample units, as the instrument converted this measurement (None when it is not in mg/L)."""
+    cc, cs = m.get('ConcInCalibUnits'), m.get('ConcInSampUnits')
+    if not m.get('CalibUnits') == m.get('SampleUnits') == 'mg/L':
+        return None
+    return cs / cc if cc and cs is not None and math.isfinite(cc) and math.isfinite(cs) else 1.0
 
 
 def instrument_spectra(path, key):
@@ -53,15 +62,7 @@ def instrument_spectra(path, key):
                 grid['other_grid'] = grid.get('other_grid', 0) + 1
                 continue
             s = samples.get(r['SampleIndex'], {})
-            # calibration units to sample units, as the instrument converted this measurement
-            cc, cs = m.get('ConcInCalibUnits'), m.get('ConcInSampUnits')
-            if m.get('CalibUnits') == m.get('SampleUnits') == 'mg/L' and cc and cs is not None and math.isfinite(cc) and math.isfinite(cs):
-                factor = cs / cc
-            elif m.get('CalibUnits') == m.get('SampleUnits') == 'mg/L':
-                factor = 1.0
-            else:
-                factor = None
-            grid['spectra'].append({'factor': factor, 'measurement': r['SampleIndex'], 'mean': r['MeanIndex'], 'replicate': r['ReplicateNumber'],
+            grid['spectra'].append({'factor': _unit_factor(m), 'measurement': r['SampleIndex'], 'mean': r['MeanIndex'], 'replicate': r['ReplicateNumber'],
                                     'type': s.get('SampleType'), 'name': s.get('SampleID') or '',
                                     'curve': m.get('CalibCurveIndex'), 'instrument_conc': m.get('ConcInCalibUnits'),
                                     'net': r.get('NetIntensityOrAbsorbance'),
@@ -414,6 +415,7 @@ def demo_instrument_data(project):
     DEMO_INTERFERED_CHANNEL a neighboring line (from the copper in the solutions) sits 0.048 nm from the line,
     to show what moving the window does. Returns (curves like instrument_calibration(), grids like
     instrument_spectra())."""
+    project = calibration.instrument_project(project)
     levels = sorted({a.standard_level for a in project.assignments.values()
                      if a.role == 'Standard' and a.standard_level is not None})
     cal_concs = [0.0] + levels
@@ -442,9 +444,11 @@ def demo_instrument_data(project):
         intercept = my - slope * mx
         rr = sxy / math.sqrt(sxx * syy) if sxx and syy else None
         curves.append({'channel': channel, 'time': None, 'r': rr, 'intercept': intercept, 'slope': slope, 'linear': True,
-                       'points': [{'conc': c, 'intensity': y, 'used': True, 'blank': c == 0} for c, y in zip(cal_concs, stored)],
+                       'points': [{'conc': c, 'intensity': y, 'used': True, 'blank': c == 0, 'measurement': -(k + 1),
+                                   'name': 'Calib Blank 1' if c == 0 else f'Calibration standard {c:g} mg/L'}
+                                  for k, (c, y) in enumerate(zip(cal_concs, stored))],
                        'samples': [{'measurement': r.sequence, 'name': r.sample_id, 'conc': r.instrument_mean,
-                                    'intensity': intercept + slope * r.instrument_mean}
+                                    'intensity': intercept + slope * r.instrument_mean, 'factor': 1.0}
                                    for r in sorted(by_channel[channel], key=lambda r: r.sequence)
                                    if r.instrument_mean is not None and not r.instrument_error]})
         nominal = _nominal_wavelength(channel) or 0.0
@@ -545,6 +549,8 @@ def apply_spectral_window(project, grid, channel, window, applied_by='analyst'):
     the project (the instrument database is not changed). The instrument's values are kept in the project, so
     undo_spectral_window() restores them. Measurements with an instrument error or without a value stay as they are;
     a measurement with a value that cannot be worked out again stops it (V1). Returns the record that is stored."""
+    if core.split_channel(channel)[0] in calibration.corrections(project):
+        raise ValueError(f'The calibration of {core.split_channel(channel)[0]} was corrected in Step 4. Undo this first.')
     spectra_match_project(project, grid, channel)
     if (project.extra_fields or {}).get(SPECTRAL_KEY, {}).get(channel):
         undo_spectral_window(project, channel, log=False)
@@ -666,12 +672,13 @@ def instrument_calibration(path, key):
         on_curve = defaultdict(list)
         calibration = defaultdict(list)          # wavelength: the calibration solutions measured for it
         for m in db.rows('Mean', key, columns=['ResultIndex', 'SampleIndex', 'MeanIndex', 'AnalyteName', 'CalibCurveIndex',
-                                               'ConcInCalibUnits', 'CorrIntensityOrAbsorbance', 'ErrorCode',
-                                               'DateTimeComplete']):
+                                               'ConcInCalibUnits', 'ConcInSampUnits', 'CalibUnits', 'SampleUnits',
+                                               'CorrIntensityOrAbsorbance', 'ErrorCode', 'DateTimeComplete']):
             s = info.get(m['SampleIndex']) or {}
             if s.get('SampleType') == 0 and m.get('ConcInCalibUnits') is not None and m.get('CorrIntensityOrAbsorbance') is not None:
                 on_curve[m['CalibCurveIndex']].append({'measurement': m['SampleIndex'], 'name': s.get('SampleID') or '',
-                                                       'conc': m['ConcInCalibUnits'], 'intensity': m['CorrIntensityOrAbsorbance']})
+                                                       'conc': m['ConcInCalibUnits'], 'intensity': m['CorrIntensityOrAbsorbance'],
+                                                       'factor': _unit_factor(m)})
             elif s.get('SampleType') not in (0, None):
                 calibration[' '.join(str(m.get('AnalyteName') or '').split())].append(m)
         # calibration solutions come in blocks of consecutive measurements; a calibration belongs to the block
@@ -697,7 +704,9 @@ def instrument_calibration(path, key):
                     if text not in messages:
                         messages.append(text)
             pts = sorted(({'conc': p.get('Concentration'), 'intensity': p.get('CorrIntensityOrAbsorbance'),
-                           'used': bool(p.get('UseThisStandard')), 'blank': (p.get('StandardType') or 0) >= 100}
+                           'used': bool(p.get('UseThisStandard')), 'blank': (p.get('StandardType') or 0) >= 100,
+                           'measurement': mean_sample.get(p.get('MeanIndex')),
+                           'name': (info.get(mean_sample.get(p.get('MeanIndex'))) or {}).get('SampleID') or ''}
                           for p in points.get(c['CalibCurveIndex'], [])
                           if p.get('Concentration') is not None and p.get('CorrIntensityOrAbsorbance') is not None),
                          key=lambda p: p['conc'])

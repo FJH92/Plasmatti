@@ -319,7 +319,7 @@ def _correction_formulas(doc, project, model, x_bar):
             doc.para(f'C is calculated with both standards. The limit T is {explanations._n(st.high_standard_boundary_fraction)} × the high '
                      'standard. The low standard is used when only its result is not higher than T, and the high standard when only its '
                      'result is higher than T. Otherwise, the user chooses.')
-    doc.para('A result above the highest standard is marked, because it can be less accurate.')
+    doc.para('A result above the highest standard is marked, because it may be less accurate.')
 
 
 def _calc_formulas(doc, project, analysis, solid, dry, unit):
@@ -680,6 +680,8 @@ def write_calculation_docx(project, analysis, path):
         doc.para(el['sentence'])
         for text in el['spectral']:
             doc.para([_dx_run(text.split(': ', 1)[0] + ': ', bold=True), text.split(': ', 1)[1]])
+        for text in el['calibration']:
+            doc.para(text)
         if not chosen:
             continue
         # standards and blanks

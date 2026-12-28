@@ -8,6 +8,7 @@ import json
 import sys
 import tempfile
 
+from . import calibration
 from . import core
 from . import methods
 from . import winlab_db
@@ -18,6 +19,7 @@ from . import dissolution_files
 from . import identification
 from . import history
 from . import workbooks
+from . import wording
 
 
 # Headless processing, history browsing and comparison entry point.
@@ -288,6 +290,9 @@ def cli_main(argv=None):
             core.exclude_replicates(project, seq, channel, numbers, reason)
         result = identification.analyze_identified(project)
         pathsout = workbooks.export_analysis(project, result, args.output, extra_files=args.extra_files)
+        wrong = calibration.wrong_standards(project) if st.correction_model == 'instrument' else []
+        if wrong:
+            print(wording.alarm_text(wrong), file=sys.stderr)
         print(json.dumps({'result_rows': len(result.results),
                           'statuses': dict(Counter(r.status for r in result.results)),
                           'categories': dict(Counter(r.category for r in result.results)),

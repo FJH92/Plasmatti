@@ -1279,6 +1279,17 @@ NO_READBACK_NOTE = ('The file has no calibration standards, so the wavelengths w
                     'with the samples.')
 
 
+def readback_points(project: Project) -> Dict[str, list]:
+    """The calibration standards of each wavelength read back: {wavelength: [[concentration, read back]]}. For an element with
+    a corrected calibration these are the standards that stay, on the new line; a wavelength of it that could not be
+    corrected has none, so it is not chosen."""
+    out = dict((project.extra_fields or {}).get(READBACK_KEY) or {})
+    for element, record in calibration.corrections(project).items():
+        out = {c: p for c, p in out.items() if split_channel(c)[0] != element}
+        out.update(record['readback'])
+    return out
+
+
 def calibration_scores(project: Project) -> Dict[str, Dict[str, Any]]:
     """The calibration standards of each wavelength read back on the instrument's own line: {wavelength: {'standards':
     [(concentration, read back)], 'score': average error in %}}. The blank is left out. The numbers were taken from the
@@ -1287,7 +1298,7 @@ def calibration_scores(project: Project) -> Dict[str, Dict[str, Any]]:
     extra = project.extra_fields or {}
     changed = extra.get(spectra.SPECTRAL_KEY) or {}
     out = {}
-    for channel, points in (extra.get(READBACK_KEY) or {}).items():
+    for channel, points in readback_points(project).items():
         if channel in changed or not points:
             continue
         pairs = [(float(level), float(back)) for level, back in points]
@@ -2355,6 +2366,7 @@ def make_project(readings: Sequence[Reading], paths: Sequence[str] = (), demo: b
 
 # Modules that use this one too: imported at the end, so that importing either first works.
 from . import methods
+from . import calibration
 from . import spectra
 from . import importers
 from . import preparation

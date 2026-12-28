@@ -41,6 +41,7 @@ from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
 
+from .. import calibration
 from .. import core
 from .. import vendor_exports
 from .. import wording
@@ -1287,6 +1288,11 @@ RULE_DETAILS = {
         '## No correction\n'
         'The result is the value of the instrument, 10.0 mg/L. The blank is not subtracted. Plasmatti still checks the blanks and the '
         'standards, and it marks a result if a standard is more than 10 % wrong or if the sample blank is not close to zero.\n'
+        '## If the calibration of the instrument is wrong\n'
+        'Without a correction, a wrong calibration of the instrument can give wrong results. Plasmatti shows this below "No correction" '
+        'when a standard differs by more than 10 % from its known concentration. You can then select "Calibration line", or you can '
+        'correct the calibration. For this, Plasmatti proposes which calibration standards to leave out, and you decide. This is possible '
+        'only if the file contains the calibration of the instrument, for example a WinLab32 database.\n'
         '## Changes during the session\n'
         'If the blanks and standards were measured before and after the samples, Plasmatti also corrects the changes between them. A '
         'sample close to the first standards is corrected mostly with the first standards. If they were measured only on one side of '
@@ -1417,6 +1423,7 @@ class RulesPanel(QWidget):
         scroll.setWidget(body)
         outer.addWidget(scroll, 1)
         self.cards = {}
+        self._wrong = {}                                # the wrong standards, for each way to choose the wavelength
         self.defaults_btn.clicked.connect(lambda: self.set_rules(DEFAULT_RULES))
 
     # -- layout --
@@ -1493,6 +1500,8 @@ class RulesPanel(QWidget):
                 grid.addWidget(hint, line, 1)
                 self.option_buttons[(key, value)] = radio
             v.addLayout(grid)
+            if key == 'correction_model':
+                self._build_alarm(v)
             if key == 'channel_score':              # only when the limit table gives priorities
                 self.margin_row = QWidget()
                 row = QHBoxLayout(self.margin_row)
@@ -1515,6 +1524,83 @@ class RulesPanel(QWidget):
         if on:
             self._changed()
 
+    # -- the calibration of the instrument --
+    def _build_alarm(self, layout):
+        """Below the question about the correction: the alarm for "No correction", and which calibrations were corrected."""
+        self.alarm = QFrame()
+        self.alarm.setObjectName('calibrationAlarm')
+        self.alarm.setStyleSheet('#calibrationAlarm {background:#FFF4E5; border:1px solid #FDBA74; border-radius:6px;}')
+        av = QVBoxLayout(self.alarm)
+        self.alarm_text = QLabel('')
+        self.alarm_text.setWordWrap(True)
+        self.alarm_text.setTextFormat(Qt.RichText)
+        self.alarm_text.setStyleSheet('color:#7C2D12;')
+        av.addWidget(self.alarm_text)
+        row = QHBoxLayout()
+        self.use_line_btn = QPushButton('Select "Calibration line"')
+        self.use_line_btn.clicked.connect(lambda: self.option_buttons[('correction_model', 'two_point')].setChecked(True))
+        self.correct_btn = QPushButton('Correct the calibration')
+        self.correct_btn.clicked.connect(self.correct_calibration)
+        row.addWidget(self.use_line_btn)
+        row.addWidget(self.correct_btn)
+        row.addStretch(1)
+        av.addLayout(row)
+        layout.addWidget(self.alarm)
+        self.corrected = QFrame()
+        self.corrected.setObjectName('calibrationCorrected')
+        self.corrected.setStyleSheet('#calibrationCorrected {background:#ECF8F0; border:1px solid #86C79B; border-radius:6px;}')
+        ch = QHBoxLayout(self.corrected)
+        self.corrected_text = QLabel('')
+        self.corrected_text.setWordWrap(True)
+        self.corrected_text.setStyleSheet('color:#14532D;')
+        ch.addWidget(self.corrected_text, 1)
+        change = QPushButton('Change')
+        change.clicked.connect(self.correct_calibration)
+        ch.addWidget(change)
+        layout.addWidget(self.corrected)
+
+    def wrong_standards(self):
+        """calibration.wrong_standards() with the way to choose the wavelength that is selected now."""
+        rule = self.rules().get('channel_score')
+        if rule not in self._wrong:
+            draft = copy.copy(self.project)
+            draft.settings = copy.copy(self.project.settings)
+            draft.settings.channel_score = rule
+            try:
+                self._wrong[rule] = calibration.wrong_standards(draft)
+            except ValueError:                          # the run cannot be calculated; Step 5 says why
+                self._wrong[rule] = []
+        return self._wrong[rule]
+
+    def _show_alarm(self):
+        wrong = self.wrong_standards() if self.rules().get('correction_model') == 'instrument' else []
+        self.alarm.setVisible(bool(wrong))
+        self.correct_btn.setVisible(calibration.available(self.project))
+        if wrong:
+            self.alarm_text.setText(wording.alarm_html(wrong, calibration.available(self.project)))
+        done = calibration.corrections(self.project)
+        self.corrected.setVisible(bool(done))
+        self.corrected_text.setText(' '.join(wording.calibration_sentence(done[e]) for e in sorted(done)).replace('mg/L', 'mg/\u2060L'))
+
+    def correct_calibration(self):
+        """Open the window in which wrong calibration standards are left out."""
+        from .calibration_dialog import CalibrationDialog
+        rules = self.rules()
+        try:
+            curves = run_task(self, 'Reading the calibration', lambda: calibration.read_curves(self.project))
+        except Exception as exc:
+            ui.warn(self, 'The calibration cannot be read', exc)
+            return
+        dialog = CalibrationDialog(self.project, curves, self.wrong_standards(), self)
+        if not dialog.element_box.count():
+            ui.info(self, 'Correct the calibration', 'The file does not contain a calibration line for these elements.')
+            return
+        if dialog.exec() != QDialog.Accepted:
+            return
+        self.load(dialog.project)
+        self.set_rules(rules)
+        self.limits_added.emit()
+
     # -- values --
     @staticmethod
     def rules_of(settings):
@@ -1522,6 +1608,7 @@ class RulesPanel(QWidget):
 
     def load(self, project):
         self.project = project
+        self._wrong = {}
         self._show_limits()
         self._build(project.settings)
         self.loaded = self.rules_of(project.settings)
@@ -1674,10 +1761,11 @@ class RulesPanel(QWidget):
         self.defaults_btn.setEnabled(bool(self.changed_from_defaults()))
         rules = self.rules()
         readback = bool((self.project.extra_fields or {}).get(core.READBACK_KEY))
-        calibration = rules.get('channel_score') == 'calibration'
-        self.wavelength_note.setVisible(calibration and not readback)
+        on_calibration = rules.get('channel_score') == 'calibration'
+        self.wavelength_note.setVisible(on_calibration and not readback)
         orders = {c.preference_order for c in self.project.channels.values()}
-        self.margin_row.setVisible({1, 2} <= orders and not (calibration and readback))
+        self.margin_row.setVisible({1, 2} <= orders and not (on_calibration and readback))
+        self._show_alarm()
         text = []
         if self.loaded != {k: rules[k] for k in self.loaded} and self.loaded != DEFAULT_RULES:
             text.append('This project was saved with other rules, and you changed them now.')

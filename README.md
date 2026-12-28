@@ -181,6 +181,7 @@ The program icon is made from the logo when the executable is built.
 | `methods` | method tables |
 | `winlab_db` | WinLab32 result databases |
 | `spectra` | spectral windows and wavelength choice |
+| `calibration` | correction of the instrument's calibration |
 | `importers` | reading of files |
 | `preparation` | masses, dilutions, and digestion data |
 | `dissolution_files` | dissolution (digestion) files |
@@ -191,7 +192,7 @@ The program icon is made from the logo when the executable is built.
 | `word_report` | Word document of the calculation |
 | `build` | Windows executable |
 | `cli` | command line |
-| `gui.widgets`, `gui.wizard` | desktop application (PySide6) |
+| `gui.widgets`, `gui.wizard`, `gui.calibration_dialog` | desktop application (PySide6) |
 | `app` | start of the program |
 
 The modules below `gui` do not need PySide6.
@@ -252,6 +253,7 @@ Marks in the results:
 The rules and their formulas are explained in Step 4 ("How it works") and in the exported Word document. The most important details are listed here.
 
 * **Correction.** By default, the blank, the low standard and the high standard are used together (calibration line). You can also use only one standard for each result, or no correction. Blanks and standards measured before and after a sample are interpolated by the place of the sample in the session.
+* **Wrong calibration of the instrument.** Without a correction, a wrong calibration of the instrument can give wrong results. If a standard differs by more than 10 % from its known concentration, Plasmatti shows this in Step 4 when you choose "No correction". If the file contains the calibration, you can leave out wrong calibration standards. Plasmatti makes a proposal: as few standards as possible are left out so that the standards measured with the samples are within 10 %, and at least three standards stay. You decide. Then the line is fitted again, and all results of the element are calculated again. The values of the instrument are kept in the project, and the reports name the standards that were left out.
 * **Blanks and standards on one side.** The rules are the same for every instrument. If the blanks or the standards were measured only before or only after the samples, Plasmatti asks you if this is correct. Then these values are used for all samples, and changes of the instrument cannot be corrected. One standard concentration is enough. An element without a standard is not calculated.
 * **More than one block of samples.** If standards were measured between the samples, each sample is corrected with the standards nearest before and after it.
 * **Outlying replicates.** At most one replicate is removed from a result, and only if it has 4 or more replicates. With limits, only results at or above the limit are tested. Without limits, all results are tested.

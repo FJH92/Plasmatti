@@ -1,4 +1,5 @@
 """The words of the results: the same sentences on the screen, in the Excel files and in the Word document."""
+import html
 import re
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -121,12 +122,12 @@ def mark_lines(analysis):
     used = {m for r in analysis.results for m in core.mark_symbols(r).strip()}
     lines = []
     if ARROW in used:
-        lines.append(f'{ARROW} This result is above the highest standard, so it can be less accurate.')
+        lines.append(f'{ARROW} This result is above the highest standard, so it may be less accurate.')
     if DAGGER in used:
-        lines.append(f'{DAGGER} A standard was more than {100 * core.STANDARD_CHECK_TOLERANCE:.0f} % wrong, so this result can '
+        lines.append(f'{DAGGER} A standard was more than {100 * core.STANDARD_CHECK_TOLERANCE:.0f} % wrong, so this result may '
                      'be less accurate.')
     if DOUBLE_DAGGER in used:
-        lines.append(f'{DOUBLE_DAGGER} The sample blank was not close to zero, so this result can be less accurate.')
+        lines.append(f'{DOUBLE_DAGGER} The sample blank was not close to zero, so this result may be less accurate.')
     return lines
 
 
@@ -285,7 +286,10 @@ def session_rows(project, analysis):
 def rule_rows(project, analysis):
     """[(name, value)] with the calculation rules."""
     st = project.settings
-    return [('Correction', correction_words(st)), ('Outlying replicates', outlier_words(st, has_limits(analysis))),
+    wrong = sorted({c['element'] for c in getattr(analysis, 'standard_checks', None) or []}) if st.correction_model == 'instrument' else []
+    correction = correction_words(st) + (f'. The standards of {names(wrong)} differ by more than 10 % from their known concentrations, so these results may be wrong.'
+                                         if wrong else '')
+    return [('Correction', correction), ('Outlying replicates', outlier_words(st, has_limits(analysis))),
             ('Wavelengths chosen with', wavelength_words(project, analysis)), ('Limits', limit_words(project))]
 
 
@@ -307,7 +311,7 @@ def checks_to_show(analysis):
     out = []
     for el, checks in sorted(by_element.items()):
         out.append((el, f'A standard was more than {100 * core.STANDARD_CHECK_TOLERANCE:.0f} % wrong. '
-                    + ' '.join(standard_check_sentence(c) for c in checks) + f' The results marked with {DAGGER} can be less accurate.'))
+                    + ' '.join(standard_check_sentence(c) for c in checks) + f' The results marked with {DAGGER} may be less accurate.'))
     return out
 
 
@@ -374,6 +378,10 @@ def event_sentence(project, event):
         return f'The {choice} standard was chosen by hand for {event.get("element")} in {sample(event.get("sequence"))}.{_reason(event)}', True
     if action == 'spectral_window_applied':
         return f'{event.get("channel")} was calculated again from the spectra with other points for the peak or the background.', True
+    if action == 'calibration_corrected':
+        return calibration_sentence(event), True
+    if action == 'calibration_correction_removed':
+        return f'All calibration standards of {event.get("element")} are used again.', False
     if action == 'spectral_window_removed':
         return f'The points of {event.get("channel")} were set back to those of the instrument.', False
     if action == 'sample_blocks_confirmed':
@@ -444,15 +452,48 @@ def history(project):
     return shown
 
 
+def calibration_sentence(record):
+    """What was changed in the calibration of an element (a record of calibration.apply(), or its event)."""
+    left = [f'{" ".join(str(s.get("name") or "a standard").split())} ({s["conc"]:g} mg/L)' for s in record.get('standards') or []]
+    return (f'The calibration of {record.get("element")} was corrected. {len(left)} calibration standard{"" if len(left) == 1 else "s"} '
+            f'{"was" if len(left) == 1 else "were"} left out: {names(left)}.')
+
+
+def alarm_html(wrong, can_correct=True, most=4):
+    """The alarm in Step 4 for "No correction" (HTML): which known standards read wrong, and what this means."""
+    lines = []
+    for x in wrong[:most]:
+        lines.append(f'{html.escape(x["element"])}: known {x["level"]:g} mg/L, measured {x["reading"]:.3g} mg/L '
+                     f'({abs(x["pct"]):.0f} % {"higher" if x["pct"] > 0 else "lower"})')
+    rest = [x['element'] for x in wrong[most:]]
+    if rest:
+        shown = rest if len(rest) <= 6 else rest[:5] + [f'{len(rest) - 5} more elements']
+        lines.append(f'The standards of {html.escape(names(shown))} also differ by more than 10 %.')
+    return ('<b>With "No correction", your results may be wrong, because some standards differ by more than 10 % from their known '
+            'concentrations:</b>'
+            '<ul style="margin-top:2px; margin-bottom:2px;">' + ''.join(f'<li>{x}</li>' for x in lines) +
+            '</ul>Your samples were measured in the same way, so they may have a similar error.' + (
+                '<br><b>What you can do:</b> select "Calibration line", and Plasmatti corrects the results with the standards. Or correct the '
+                'calibration of the instrument.' if can_correct else
+                '<br><b>What you can do:</b> select "Calibration line", and Plasmatti corrects the results with the standards.'))
+
+
+def alarm_text(wrong):
+    """The alarm for "No correction" as plain text, with all elements (command line and reports)."""
+    return ('With "No correction", the results may be wrong, because some standards differ by more than 10 % from their known concentrations: '
+            + '; '.join(f'{x["element"]} {x["pct"]:+.0f} %' for x in wrong) + '. The samples may have a similar error.')
+
+
 def changes_by_hand(project, analysis=None):
     """The sentences about what the user changed in the calculation and that still counts, or ['None']."""
     last = {}
     for e in project.decision_log:
         s = event_sentence(project, e)
         if s is None or e.get('action') not in ('replicate_exclusion', 'standard_regime_decision', 'spectral_window_applied',
-                                                'spectral_window_removed'):
+                                                'spectral_window_removed', 'calibration_corrected',
+                                                'calibration_correction_removed'):
             continue
-        family = 'spectral' if e['action'].startswith('spectral') else e['action']
+        family = next((x for x in ('spectral', 'calibration') if e['action'].startswith(x)), e['action'])
         last[(family, e.get('sequence'), e.get('channel') or e.get('element'))] = s
     out = [text for text, by_hand in last.values() if by_hand]
     out += [f'{ch} was chosen by hand.' for ch, cfg in sorted(project.channels.items()) if cfg.manual_select and cfg.enabled]

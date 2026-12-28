@@ -61,6 +61,7 @@ from PySide6.QtWidgets import QWizard
 from PySide6.QtWidgets import QWizardPage
 
 from .. import resources
+from .. import calibration
 from .. import core
 from .. import vendor_exports
 from .. import wording
@@ -516,7 +517,7 @@ class ImportPage(Page):
         h.is_demo = bool(demo)
         # name edits and windows belong to one day of one database file (F5)
         if not day or not same_file or (h.instrument_day or {}).get('key') != day.get('key'):
-            h.name_edits, h.names_file, h.spectral_windows = {}, '', {}
+            h.name_edits, h.names_file, h.spectral_windows, h.calibration_choices = {}, '', {}, {}
         if not same_measurements:
             h.export_profile = None        # a layout described for another file is found again from the saved ones
             h.export_unit = None           # the unit belongs to one file; it is asked again for another
@@ -759,6 +760,7 @@ class ImportPage(Page):
         h.name_edits = {int(k): v for k, v in ((project.source_comparison or {}).get('sample_names') or {}).items()}
         h.names_file = ''
         h.spectral_windows = {c: dict(x['window']) for c, x in ((project.extra_fields or {}).get(spectra.SPECTRAL_KEY) or {}).items()}
+        h.calibration_choices = calibration.choices(project)
         h.autosampler_path = next((p for p in h.paths if 'autosampler' in Path(p).stem.casefold()), '')
         if h.dissolution_path:
             h.paths = [x for x in h.paths if x != h.dissolution_path] + [h.dissolution_path]
@@ -794,7 +796,7 @@ class ImportPage(Page):
 
                     def work(paths=list(h.paths), amap=h.autosampler_path, diss=h.dissolution_path, diss_decimal=h.dissolution_decimal[1],
                              session=(h.instrument_day or {}).get('key'), names=dict(h.name_edits),
-                             windows=dict(h.spectral_windows)):
+                             windows=dict(h.spectral_windows), left_out=dict(h.calibration_choices)):
                         details = {}
                         measured = [x for x in paths if x != diss]
                         readings, notes = importers.load_files(measured, autosampler_path=amap, details=details,
@@ -808,8 +810,12 @@ class ImportPage(Page):
                         db = next((x for x in measured if winlab_db.is_instrument_database(x)), None)
                         if windows and db and session is not None:
                             spectra.reapply_spectral_windows(project, db, session, windows)
+                        if db and session is not None:
+                            calibration.reapply(project, left_out)
                         return project
                     project = widgets.run_task(self, 'Reading the file', work)
+                if h.is_demo:
+                    calibration.reapply(project, h.calibration_choices)
                 if h.is_demo and h.spectral_windows:
                     grids = spectra.demo_instrument_data(project)[1]
                     for channel, window in h.spectral_windows.items():
@@ -922,8 +928,13 @@ class RulesPage(Page):
         v = QVBoxLayout(self)
         widgets.help_row(v, self, 'Check the rules, then click Next.', 'Instructions for Step 4', widgets.RULES_HELP)
         self.panel = widgets.RulesPanel()
-        self.panel.limits_added.connect(lambda: self.host.set_project(self.panel.project))
+        self.panel.limits_added.connect(self.panel_changed)
         v.addWidget(self.panel, 1)
+
+    def panel_changed(self):
+        """The limits or the calibration were changed in this step."""
+        self.host.set_project(self.panel.project)
+        self.host.calibration_choices = calibration.choices(self.panel.project)
 
     def initializePage(self):
         h = self.host
@@ -1192,8 +1203,8 @@ RESULTS_HELP = (
     '| Red | The result was not calculated.\n'
     '## The marks\n'
     '| \u2191 | The result is above the highest standard. If you have no other dilution of the sample, dilute it and measure it again.\n'
-    '| \u2020 | A standard was more than 10 % wrong, so the result can be less accurate.\n'
-    '| \u2021 | The sample blank was not close to zero, so the result can be less accurate.\n'
+    '| \u2020 | A standard was more than 10 % wrong, so the result may be less accurate.\n'
+    '| \u2021 | The sample blank was not close to zero, so the result may be less accurate.\n'
     '| \u2605 | The sample was measured with several dilutions, and Plasmatti recommends this one.\n'
     '## How can I change something?\n'
     'Click a step on the left, for example "3. Samples", and change your answer. To choose the replicates of one result, click the '
@@ -2563,6 +2574,8 @@ class AdvancedToolsDialog(QDialog):
             text.append('Message of the instrument: ' + ' '.join(m if m.endswith('.') else m + '.' for m in c['messages']))
         if not check['no_line'] and self.project.settings.correction_model != 'instrument':
             text.append('Plasmatti then corrects the concentrations with the standards measured with the samples.')
+        text += [wording.calibration_sentence(r) + ' The plot shows the calibration of the instrument.'
+                 for e, r in calibration.corrections(self.project).items() if e == core.split_channel(c['channel'])[0]]
         if identification.made_up_spectra(self.project):
             text.append('The calibration of the demo is invented.')
         self.cal_text.setText(' '.join(text))
@@ -2784,7 +2797,7 @@ class ResultsPage(Page):
             title = f'A standard was more than {tol} wrong' if len(checks) == 1 else f'{len(checks)} standards were more than {tol} wrong'
             self._card(f'<p style="font-size:15px; font-weight:650; margin:0 0 4px 0;">{title}</p>'
                        f'<ul style="margin:2px 0 2px -20px;">{items}</ul>{more}'
-                       f'<p style="margin:2px 0;">The results marked with {wording.DAGGER} can be less accurate.</p>', info=True)
+                       f'<p style="margin:2px 0;">The results marked with {wording.DAGGER} may be less accurate.</p>', info=True)
             summary.append(title)
         above = defaultdict(list)
         for r in a.results:
@@ -3276,6 +3289,7 @@ class PlasmattiWizard(QWizard):
         self.export_unit = None             # the unit of its concentrations, when the export gives none
         self.names_file = ''                # an autosampler file whose names were loaded into that table
         self.spectral_windows = {}          # wavelengths worked out again from the spectra: {wavelength: window}
+        self.calibration_choices = {}       # calibration standards left out in Step 4: {element: measurements}
         self.loaded_paths = []
         self.output_folder = ''
         self.output_folder_run = None       # the run (its files) the output folder was chosen for
@@ -3428,6 +3442,7 @@ class PlasmattiWizard(QWizard):
                        'channels': {k: asdict(c) for k, c in p.channels.items()}, 'settings': asdict(p.settings),
                        'method': p.method_recognition.get('status') if p.method_recognition else '',
                        'spectral_windows': {c: x.get('window') for c, x in ((p.extra_fields or {}).get(spectra.SPECTRAL_KEY) or {}).items()},
+                       'calibration': calibration.choices(p),
                        'overrides': state.get('overrides'), 'acks': [state.get('method_acknowledgement'),
                                                                       state.get('source_acknowledgement'),
                                                                       state.get('blocks_acknowledgement')]})

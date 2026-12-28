@@ -9,6 +9,7 @@ from statistics import mean
 from statistics import stdev
 import math
 
+from . import calibration
 from . import core
 from . import wording
 from . import spectra
@@ -279,7 +280,8 @@ def calculation_model(project, analysis):
               'blanks': [], 'limit': '', 'results': [], 'sentence': '',
               # wavelengths of this element worked out again from the spectra (G4)
               'spectral': [f'{c}: {windows[c]["note"]} The instrument\'s own values are kept in the project file.'
-                           for c in sorted(windows) if core.split_channel(c)[0] == element and windows[c].get('note')]}
+                           for c in sorted(windows) if core.split_channel(c)[0] == element and windows[c].get('note')],
+              'calibration': calibration.report_sentences(project, element)}
         model['elements'].append(el)
         w(rule)
         w(f'ELEMENT {element}')
@@ -288,7 +290,7 @@ def calculation_model(project, analysis):
         w('Wavelength choice')
         on_calibration = analysis.channel_basis.get(element) == 'calibration'
         el['basis'] = analysis.channel_basis.get(element, 'check')
-        readback = (project.extra_fields or {}).get(core.READBACK_KEY) or {}
+        readback = core.readback_points(project)
         for ch in channels:
             cfg = project.channels[ch]
             if on_calibration:
@@ -333,7 +335,7 @@ def calculation_model(project, analysis):
                   + ('   <- chosen' if ch == chosen else ''))
         el['sentence'] = _choice_sentence(project, analysis, channels, chosen)
         w('  ' + el['sentence'])
-        for text in el['spectral']:
+        for text in el['spectral'] + el['calibration']:
             w('  ' + text)
         if not chosen:
             continue
