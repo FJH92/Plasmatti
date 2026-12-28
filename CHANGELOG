@@ -10,6 +10,7 @@ First public release of Plasmatti, the version described in the article (in prep
   Teledyne Leeman Prodigy (exports), Thermo Qtegra (exports), and other tables after you describe their columns once.
 * The same calculation rules for every instrument. Blanks and standards can be measured before, between and after the samples, or
   on one side only.
+* Asks about a blank that failed or is very different from the other blanks. You can use it or leave it out.
 * Correction with a calibration line (default) or with one standard, or no correction.
 * Grubbs' test (default) or Dixon's Q test for outlying replicates (95 %, two-sided). The replicates can also be chosen by hand,
   with a reason.

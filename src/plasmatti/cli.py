@@ -89,6 +89,7 @@ def build_parser():
     p.add_argument('--acknowledge-source-discrepancy', action='store_true', help='Continue with discrepant optional sources for review only')
     p.add_argument('--confirm-blocks', action='store_true', help='Confirm the blocks of samples Plasmatti found (asked when there is more than one)')
     p.add_argument('--confirm-design', action='store_true', help='Continue with one sample blank, with standards on one side of the samples, or without a standard for some elements')
+    p.add_argument('--unusual-blanks', choices=('use', 'leave-out'), help='What to do with a blank that failed or is very different from the other blanks')
     return parser
 
 
@@ -194,9 +195,17 @@ def cli_main(argv=None):
             identification.acknowledge_method(project, 'CLI --confirm-method-discrepancy')
         if args.acknowledge_source_discrepancy:
             identification.acknowledge_source(project, report['source_token'], 'CLI --acknowledge-source-discrepancy')
-        if args.confirm_blocks:
-            identification.acknowledge_blocks(project, identification.blocks_token(project), 'CLI --confirm-blocks')
         report = identification.inspect_run(project)
+        if args.unusual_blanks:
+            for _ in project.assignments:               # one blank at a time: the others are compared again without it
+                item = next((i for i in report['issues'] if i['kind'] == 'blank'), None)
+                if item is None:
+                    break
+                identification.answer_blank(project, item['sequences'][0], item['token'], args.unusual_blanks == 'use', 'CLI --unusual-blanks')
+                report = identification.inspect_run(project)
+        if args.confirm_blocks:                         # after the blanks: leaving one out changes the blocks
+            identification.acknowledge_blocks(project, identification.blocks_token(project), 'CLI --confirm-blocks')
+            report = identification.inspect_run(project)
         if args.confirm_design:
             for item in report['issues']:
                 if item['kind'] == 'design':

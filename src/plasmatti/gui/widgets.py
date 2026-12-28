@@ -2147,6 +2147,8 @@ def issue_choices(issue):
                'Yes, continue with one blank' if issue['key'] == 'one_blank' else
                'Yes, use the sample blank' if issue['key'] == 'shared_blank' else 'Yes, this is correct')
         return [('yes', yes), ('no', 'No, I want to change it')]
+    if kind == 'blank':
+        return [('yes', 'Yes, use it'), ('no', 'No, leave it out')]
     if kind == 'source':
         return [('yes', 'Yes, continue')]
     if kind == 'blocks':
@@ -2209,6 +2211,12 @@ def answer_issue(parent, project, issue, choice=None):
             identification.acknowledge_blocks(draft, identification.blocks_token(draft), 'Confirmed from the questions list.')
             return draft
         return None
+    if kind == 'blank':
+        if choice not in ('yes', 'no'):
+            return None
+        draft = copy.deepcopy(project)
+        identification.answer_blank(draft, seqs[0], issue['token'], use=choice == 'yes')
+        return draft
     if kind == 'source':
         draft = copy.deepcopy(project)
         report = identification.inspect_run(draft)

@@ -378,6 +378,9 @@ def event_sentence(project, event):
         return f'The points of {event.get("channel")} were set back to those of the instrument.', False
     if action == 'sample_blocks_confirmed':
         return 'The blocks of samples were confirmed.', False
+    if action == 'unusual_blank_used':
+        return (f'The blank of measurement {event.get("sequence")} failed or is very different from the other blanks. '
+                'It was used as it is.'), False
     if action == 'run_design_confirmed':
         key = event.get('key', '')
         what = ('There is only one sample blank' if key == 'one_blank' else

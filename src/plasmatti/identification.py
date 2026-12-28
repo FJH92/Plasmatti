@@ -11,6 +11,7 @@ import json
 import math
 import re
 import unicodedata
+from statistics import median
 
 from . import resources
 from . import core
@@ -563,6 +564,130 @@ def acknowledge_source(project, token, reason='Main measurement file kept; discr
     event = {'action': 'source_discrepancy_acknowledged', 'time': core.utc_now(), 'token': token, 'reason': reason}
     state['events'].append(event)
     project.decision_log.append(dict(event))
+
+
+# A blank is asked about when it has no value on more than half of the wavelengths that the other blanks have
+# ("failed"), or when it is far from them ("different") on more than half of the wavelengths of an element: more than
+# ODD_BLANK_SPREAD times the difference between the blanks that agree (or the SD of the blanks, when it is larger), and more
+# than ODD_BLANK_SHARE of the samples measured next to it (and more than the limit, when there is one).
+ODD_BLANK_SPREAD = 5.0
+ODD_BLANK_SHARE = 0.10
+ODD_BLANK_MINIMUM = 3          # with two blanks, nobody can say which one is wrong
+
+
+def unusual_blanks(project):
+    """The blanks that failed or are very different from the other blanks of the same kind, in the order of the run:
+    [{'sequence', 'kind' ('failed' or 'different'), 'missing', 'of', 'elements': {element: (value, the others)}}]."""
+    book = {(r.sequence, r.channel): r for r in project.readings}
+    channels = [c for c, setting in project.channels.items() if setting.enabled]
+    samples = sorted(a.sequence for a in project.assignments.values() if a.role == 'Sample')
+    found = {}
+
+    def usable(sequence, channel):
+        reading = book.get((sequence, channel))
+        return reading if core._has_value(reading) else None
+
+    for kinds in (('Sample blank', 'Both blanks'), ('Standard blank', 'Both blanks')):
+        blanks = sorted(a.sequence for a in project.assignments.values() if a.role in kinds)
+        good = []
+        for b in blanks:
+            others = [x for x in blanks if x != b]
+            expected = [c for c in channels if others and 2 * sum(usable(x, c) is not None for x in others) >= len(others)]
+            missing = [c for c in expected if usable(b, c) is None]
+            if expected and 2 * len(missing) > len(expected):
+                found.setdefault(b, {'sequence': b, 'kind': 'failed', 'missing': len(missing), 'of': len(expected),
+                                     'elements': {}})
+            else:
+                good.append(b)
+        by_element = defaultdict(list)
+        for c in channels:
+            by_element[core.split_channel(c)[0]].append(c)
+        for element, lines in by_element.items():
+            hits, counted = defaultdict(list), 0
+            for c in lines:
+                readings = {b: r for b, r in ((b, usable(b, c)) for b in good) if r is not None}
+                if len(readings) < ODD_BLANK_MINIMUM:
+                    continue
+                counted += 1
+                for b, value, others in _odd_values(project, readings, good, samples, book, c):
+                    hits[b].append((value, others, c))
+            for b, values in hits.items():
+                if 2 * len(values) > counted:
+                    value, others, _ = max(values, key=lambda x: abs(x[0] - x[1]))
+                    entry = found.setdefault(b, {'sequence': b, 'kind': 'different', 'missing': 0, 'of': 0, 'elements': {}})
+                    if entry['kind'] == 'different':
+                        entry['elements'][element] = (value, others)
+    return [found[b] for b in sorted(found)]
+
+
+def _odd_values(project, readings, blanks, samples, book, channel):
+    """The blanks that are far from the others on one wavelength: [(sequence, value, median of the others)]. More than
+    half of the blanks must agree: the difference between them is what is normal, so two unusual blanks do not hide
+    each other."""
+    limit = project.channels[channel].dl_mg_l
+    values = {b: r.raw_mean for b, r in readings.items()}
+    middle = median(values.values())
+    apart = sorted(abs(v - middle) for v in values.values())
+    normal = max([apart[len(apart) // 2]] + [r.raw_sd or 0.0 for r in readings.values()])
+    far = [b for b, v in values.items() if abs(v - middle) > ODD_BLANK_SPREAD * normal]
+    if not far:
+        return []
+    others = median(v for b, v in values.items() if b not in far)
+    out = []
+    for b in far:
+        away = abs(values[b] - others)
+        place = blanks.index(b)
+        low = blanks[place - 1] if place else -math.inf
+        high = blanks[place + 1] if place + 1 < len(blanks) else math.inf
+        near = [abs(book[(s, channel)].raw_mean - others) for s in samples
+                if low < s < high and core._has_value(book.get((s, channel)))]
+        if near and away > ODD_BLANK_SHARE * median(near) and (limit is None or away > limit):
+            out.append((b, values[b], others))
+    return out
+
+
+def _blank_question(project, blank):
+    """The question about one unusual blank, with the numbers that show why it is asked."""
+    a = project.assignments[blank['sequence']]
+    unit = 'mg/kg' if project.settings.sample_type == core.SOLID_CALIBRATED else 'mg/L'
+    place = f'measurement {a.sequence}' + (f', tray position {a.position}' if a.position is not None else '')
+    head = f'Is the blank "{a.sample_id}" correct? ({place})\n'
+    if blank['kind'] == 'failed':
+        return (head + f'The file has no value for this blank at {blank["missing"]} of {blank["of"]} wavelengths, so the '
+                'measurement probably failed.\nIf you leave it out, Plasmatti uses the other blanks.')
+    elements = blank['elements']
+    first = max(elements, key=lambda e: abs(elements[e][0] - elements[e][1]) / (abs(elements[e][1]) or 1e-12))
+    value, others = elements[first]
+    numbers = f'{value:.3g} {unit} {first}, and the others have about {others:.3g} {unit}'
+    names = wording.names(sorted(elements)[:6] + ([f'{len(elements) - 6} more'] if len(elements) > 6 else []))
+    if len(elements) == 1:
+        text = f'It has much {"more" if value > others else "less"} {first} than the other blanks. It has {numbers}.'
+    else:
+        text = f'It is very different from the other blanks for {names}. For example, it has {numbers}.'
+    return head + text + ('\nPlasmatti subtracts this blank from the solutions measured near it. If you leave it out, '
+                          'Plasmatti uses the other blanks.')
+
+
+def blank_token(project, blank):
+    """Identifies the reason for the question; an answer is valid only for it."""
+    a = project.assignments[blank['sequence']]
+    return digest([a.sequence, a.role, blank['kind'], sorted(blank['elements'])])
+
+
+def answer_blank(project, sequence, token, use, reason=''):
+    """The analyst uses an unusual blank as it is, or leaves it out (its type becomes "Do not use")."""
+    a = project.assignments[sequence]
+    if use:
+        state = state_for(project)
+        state.setdefault('design_acknowledgements', {})[f'blank:{sequence}'] = token
+        event = {'action': 'unusual_blank_used', 'time': core.utc_now(), 'sequence': sequence, 'token': token,
+                 'reason': reason or 'The blank is correct.'}
+        state['events'].append(event)
+        project.decision_log.append(dict(event))
+        return
+    a.role, a.report = 'Ignore', False
+    a.scope_source = 'Analyst left out this blank'
+    remember_override(project, a, reason or 'This blank failed or is very different from the other blanks, so it is not used.')
 
 
 def _is_synthetic_fixture(project):
@@ -1134,6 +1259,12 @@ def inspect_run(project):
     for item in view_columns(project):
         if item['answer'] is None and item['open']:
             add('method_view', _view_question(project, item), key=item['key'])
+    if not row_problems and not any(i['type'] == 'problem' for i in issues):
+        used = state.get('design_acknowledgements') or {}
+        for blank in unusual_blanks(project):
+            token = blank_token(project, blank)
+            if used.get(f'blank:{blank["sequence"]}') != token:
+                add('blank', _blank_question(project, blank), [blank['sequence']], token=token)
     problems_src[:] = source_problems(project)
     blocks = sample_blocks(project.assignments)
     if len(blocks) > 1 and not any(i['kind'] in ('input', 'structure') for i in issues) \
