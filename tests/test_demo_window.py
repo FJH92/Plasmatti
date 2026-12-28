@@ -122,6 +122,16 @@ class DemoWindow(unittest.TestCase):
         self.assertEqual(self.errors, [])
         wz.close()
 
+    def test_demo_buttons_stand_with_the_other_buttons(self):
+        wz = P.PlasmattiWizard()
+        wz.show()
+        wz.next()
+        page = wz.currentPage()
+        row = (page.db_btn, page.rep_btn, page.demo_btn, page.solid_demo_btn, page.rem_btn)
+        self.assertEqual([b.x() for b in row], sorted(b.x() for b in row))
+        self.assertEqual(len({(b.y(), b.height(), b.parentWidget()) for b in row}), 1)
+        wz.close()
+
     def test_liquid_demo(self):
         self.walk('demo_btn')
 
