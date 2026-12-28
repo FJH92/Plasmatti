@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from plasmatti_target import load
+from plasmatti_target import HAVE_QT, load
 from test_run_design import HEADER, accept_design, row
 
 P, COMMAND, COMMAND_ENV = load()
@@ -129,6 +129,7 @@ class UnusualBlanks(unittest.TestCase):
                 P.save_project(project, path)
                 self.assertEqual(questions(P.load_project(path)), [])
 
+    @unittest.skipUnless(HAVE_QT, 'PySide6 not installed')
     def test_buttons_of_the_question(self):
         project = self.one((GOOD, CONTAMINATED, GOOD, GOOD))
         asked = questions(project)[0]

@@ -708,6 +708,7 @@ def identify(project, lib=None, state=None):
     unresolved, acids = {}, set()
     synthetic = _is_synthetic_fixture(project)
     exported = (project.source_comparison or {}).get('export_standards') or {}
+    saved = state.get('saved_standards') or {}
     for sequence, assignment in project.assignments.items():
         if sequence not in groups:
             continue
@@ -733,6 +734,13 @@ def identify(project, lib=None, state=None):
             if core.DRIFT_NAME_RE.match(reading.sample_id) and not (kind == 'Standard' and scope not in ('', '?')):
                 kind, level, scope, factors = 'Drift solution', 1.0, '', {}
                 evidence = 'Named as a drift solution (a solution measured again through the run to follow the drift)'
+            elif core.DRIFT_WORD_RE.match(reading.sample_id) and kind == 'Sample':
+                kind, evidence = 'Unresolved', 'QC-like label: the name starts with "drift"'
+            kept = saved.get(str(sequence))
+            if kept and kept['sample_id'] == reading.sample_id and kind in ('Standard', 'Unresolved'):
+                # an opened project keeps the concentrations it was calculated with, also when the library changed
+                kind, level, scope = 'Standard', kept['standard_level'], kept['standard_element']
+                factors, evidence = kept['standard_multipliers'], kept['scope_source']
             if exported and kind == 'Standard':
                 # The export names its standards; a solution it does not name is not taken for one from its name
                 # (for example a carrier solution called "CARRIERS 40200 ppm").
@@ -946,6 +954,27 @@ def _acid_sample_blanks(project, acids, first, last, state):
         if first < s < last:
             a = project.assignments[s]
             a.role, a.scope_source = 'Ignore', RINSE_SOURCE + ' (cleaning after high samples; not used in the calculation)'
+
+
+def keep_saved_standards(project):
+    """For a project that is opened: its standards keep the concentrations that are saved in it, although the method library
+    can hold others now. Returns the names of the standards for which the library is different."""
+    state, lib, saved, changed = state_for(project), library(), {}, []
+    for a in project.assignments.values():
+        if a.role != 'Standard' or a.standard_element in ('', '?') or a.standard_level is None:
+            continue
+        saved[str(a.sequence)] = {k: copy.deepcopy(getattr(a, k)) for k in
+                                  ('sample_id', 'standard_level', 'standard_element', 'standard_multipliers', 'scope_source')}
+        if str(a.sequence) in state['overrides'] or 'export' in (a.scope_source or ''):
+            continue
+        kind, level, scope, factors, _ = classify_label(a.sample_id, lib)
+        if kind != 'Standard' or scope == '?' or a.sample_id in changed:
+            continue
+        now = core.Assignment(a.sequence, a.position, a.sample_id, 'Standard', level, scope, standard_multipliers=dict(factors))
+        if set(core.standard_contents(now).split(', ')) != set(core.standard_contents(a).split(', ')):
+            changed.append(a.sample_id)
+    state['saved_standards'] = saved
+    return changed
 
 
 def _standards_summary(project, unresolved):

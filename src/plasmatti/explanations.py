@@ -31,7 +31,7 @@ CALC_TEXT_NAME = 'Calculations explained.txt'
 # drift readings bracket a sample) is taken from the engine; the arithmetic on them is done here.
 # --------------------------------------------------------------------------
 
-# Dixon's Q, 95 %, two-sided: Rorabacher, Anal. Chem. 63 (1991) 139-146, Table II.
+# Dixon's Q, 95 %, two-sided: Rorabacher, Anal. Chem. 63 (1991) 139-146, Table I (r10).
 _Q95 = {3: 0.970, 4: 0.829, 5: 0.710, 6: 0.625, 7: 0.568, 8: 0.526, 9: 0.493, 10: 0.466}
 
 
@@ -58,9 +58,18 @@ def _q_test(values):
 # Grubbs' test, 95 %, two-sided: G_crit = (n - 1)/sqrt(n) * sqrt(t^2/(n - 2 + t^2)), t the upper 0.05/(2n) point of
 # Student's t with n - 2 degrees of freedom (Grubbs, Technometrics 11 (1969) 1-21). Values computed separately
 # from the engine, which calculates them with its own t distribution.
-_G95 = {3: 1.154, 4: 1.481, 5: 1.715, 6: 1.887, 7: 2.020, 8: 2.127, 9: 2.215, 10: 2.290, 11: 2.355, 12: 2.412,
-        13: 2.462, 14: 2.507, 15: 2.548, 16: 2.586, 17: 2.620, 18: 2.652, 19: 2.681, 20: 2.708, 21: 2.734,
-        22: 2.758, 23: 2.780, 24: 2.802, 25: 2.822, 26: 2.841, 27: 2.859, 28: 2.876, 29: 2.893, 30: 2.908}
+_G95 = {3: 1.154304851, 4: 1.481250000, 5: 1.715037312, 6: 1.887145118, 7: 2.019968508, 8: 2.126645087, 9: 2.215004223,
+        10: 2.289954084, 11: 2.354730052, 12: 2.411559518, 13: 2.462032869, 14: 2.507320853, 15: 2.548307772, 16: 2.585676341,
+        17: 2.619963640, 18: 2.651599120, 19: 2.680931097, 20: 2.708245646, 21: 2.733780357, 22: 2.757734525, 23: 2.780276821,
+        24: 2.801551162, 25: 2.821681238, 26: 2.840774076, 27: 2.858922851, 28: 2.876209134, 29: 2.892704711, 30: 2.908473060}
+
+
+def _pair(a, b):
+    """Two numbers with three decimals, or with as many as are needed to see which one is larger."""
+    d = 3
+    while d < 9 and a != b and f'{a:.{d}f}' == f'{b:.{d}f}':
+        d += 1
+    return f'{a:.{d}f}', f'{b:.{d}f}'
 
 
 def _g_test(values):
@@ -523,31 +532,32 @@ def _explain_result(w, check, flag, project, analysis, ctx, r, cfg, solid, dry, 
         else:
             idx, q, crit, side = _g_test(values) if grubbs else _q_test(values)
             if q is None:
-                w(f'    {short} test not possible with {len(values)} replicates; all kept.')
+                w(f'    {short} test not possible with {len(values)} replicates (it is used with 4 to {30 if grubbs else 10}); all kept.')
             else:
+                shown_q, shown_crit = _pair(q, crit)
                 order = sorted(values)
                 if grubbs:
                     m_ = sum(values) / len(values)
                     s_ = math.sqrt(sum((v - m_) ** 2 for v in values) / (len(values) - 1))
                     far = order[-1] if side == 'largest' else order[0]
                     w(f'    Grubbs: x̄ = {_n(m_)}, s = {_n(s_)}; suspect = {side or "none"} {_n(far)}; '
-                      f'G = |{_n(far)} - {_n(m_)}| / {_n(s_)} = {q:.3f}')
+                      f'G = |{_n(far)} - {_n(m_)}| / {_n(s_)} = {shown_q}')
                 elif side == 'largest':
                     w(f'    Dixon: suspect = largest {_n(order[-1])}; Q = ({_n(order[-1])} - {_n(order[-2])}) / ({_n(order[-1])} - {_n(order[0])})'
-                      f' = {q:.3f}')
+                      f' = {shown_q}')
                 elif side == 'smallest':
                     w(f'    Dixon: suspect = smallest {_n(order[0])}; Q = ({_n(order[1])} - {_n(order[0])}) / ({_n(order[-1])} - {_n(order[0])})'
-                      f' = {q:.3f}')
+                      f' = {shown_q}')
                 else:
                     w('    Dixon: all replicates equal; Q = 0.')
-                rec['test'] = f'{letter} {q:.3f} ' + ('≤' if idx is None else '>') + f' {crit:.3f}'
+                rec['test'] = f'{letter} {shown_q} ' + ('≤' if idx is None else '>') + f' {shown_crit}'
                 if idx is None:
-                    w(f'    {letter} = {q:.3f} ≤ {letter}_crit {crit:.3f} ({len(values)} replicates): no outlier, all replicates kept.')
+                    w(f'    {letter} = {shown_q} ≤ {letter}_crit {shown_crit} ({len(values)} replicates): no outlier, all replicates kept.')
                 elif any(n.startswith('Below the limit:') and 'not applied' in n for n in r.notes):
                     rec['test'] += ' (below limit)'
-                    w(f'    {letter} = {q:.3f} > {letter}_crit {crit:.3f}, but the result without removal is below the limit: all replicates kept.')
+                    w(f'    {letter} = {shown_q} > {letter}_crit {shown_crit}, but the result without removal is below the limit: all replicates kept.')
                 else:
-                    w(f'    {letter} = {q:.3f} > {letter}_crit {crit:.3f}: replicate {idx + 1} ({_n(values[idx])}) is an outlier and is removed.')
+                    w(f'    {letter} = {shown_q} > {letter}_crit {shown_crit}: replicate {idx + 1} ({_n(values[idx])}) is an outlier and is removed.')
                     removed_idx = [idx]
         rec['removed'] = [i + 1 for i in removed_idx]
         kept_ids = [i + 1 for i in range(len(values)) if i not in removed_idx]

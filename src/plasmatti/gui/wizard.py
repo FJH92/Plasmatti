@@ -221,6 +221,18 @@ def set_windows_app_user_model_id():
         pass
 
 
+def file_contents(paths):
+    """What tells whether the files changed since the user answered a question about them: name, size and time."""
+    out = []
+    for p in paths or []:
+        try:
+            st = Path(str(p)).stat()
+            out.append((str(p), st.st_size, st.st_mtime_ns))
+        except OSError:
+            out.append((str(p), None, None))
+    return out
+
+
 class StepList(QFrame):
     """The six steps on the left: done, current, still to come (or not needed)."""
 
@@ -519,8 +531,7 @@ class ImportPage(Page):
         if not day or not same_file or (h.instrument_day or {}).get('key') != day.get('key'):
             h.name_edits, h.names_file, h.spectral_windows, h.calibration_choices = {}, '', {}, {}
         if not same_measurements:
-            h.export_profile = None        # a layout described for another file is found again from the saved ones
-            h.export_unit = None           # the unit belongs to one file; it is asked again for another
+            h.forget_export_answers()
         h.instrument_day = day
         self.found_notes = list(notes)
         self.session_line = ''
@@ -794,6 +805,9 @@ class ImportPage(Page):
                             return False
                         h.dissolution_decimal = (h.dissolution_path, decimal)
 
+                    if h.export_contents and h.export_contents != file_contents(h.replicate_paths):
+                        h.forget_export_answers()        # the same name, but another content
+
                     def work(paths=list(h.paths), amap=h.autosampler_path, diss=h.dissolution_path, diss_decimal=h.dissolution_decimal[1],
                              session=(h.instrument_day or {}).get('key'), names=dict(h.name_edits),
                              windows=dict(h.spectral_windows), left_out=dict(h.calibration_choices)):
@@ -801,7 +815,7 @@ class ImportPage(Page):
                         measured = [x for x in paths if x != diss]
                         readings, notes = importers.load_files(measured, autosampler_path=amap, details=details,
                                                           session=session, names=names, profile=h.export_profile,
-                                                          unit=h.export_unit)
+                                                          unit=h.export_unit, decimal=h.export_decimal)
                         importers.check_sample_names(readings, bool(amap))
                         project = core.make_project(readings, measured, warnings=notes,
                                                     source_comparison=details)
@@ -831,12 +845,21 @@ class ImportPage(Page):
             if described is None:
                 return False
             h.export_profile = described
+            h.export_contents = file_contents(h.replicate_paths)
             return self.validatePage()
         except vendor_exports.VendorUnitMissing as exc:
             unit = widgets.ask_export_unit(self, exc.path, exc.examples)
             if unit is None:
                 return False
             h.export_unit = unit
+            h.export_contents = file_contents(h.replicate_paths)
+            return self.validatePage()
+        except vendor_exports.VendorDecimalUnclear as exc:
+            mark = widgets.ask_export_decimal(self, exc.path, exc.example)
+            if mark is None:
+                return False
+            h.export_decimal = mark
+            h.export_contents = file_contents(h.replicate_paths)
             return self.validatePage()
         except Exception as exc:
             name = Path(h.replicate_paths[0]).name if h.replicate_paths else 'this file'
@@ -1204,7 +1227,8 @@ RESULTS_HELP = (
     '## The marks\n'
     '| \u2191 | The result is above the highest standard. If you have no other dilution of the sample, dilute it and measure it again.\n'
     '| \u2020 | A standard was more than 10 % wrong, so the result may be less accurate.\n'
-    '| \u2021 | The sample blank was not close to zero, so the result may be less accurate.\n'
+    '| \u2021 | The sample blank was not close to zero (without correction), or the sample blanks before and after the sample were '
+    'different. The result may be less accurate.\n'
     '| \u2605 | The sample was measured with several dilutions, and Plasmatti recommends this one.\n'
     '## How can I change something?\n'
     'Click a step on the left, for example "3. Samples", and change your answer. To choose the replicates of one result, click the '
@@ -3287,6 +3311,8 @@ class PlasmattiWizard(QWizard):
         self.name_edits = {}                # sample names edited for a database import: {measurement: name}
         self.export_profile = None          # how to read another instrument's export, when described by the user
         self.export_unit = None             # the unit of its concentrations, when the export gives none
+        self.export_decimal = None          # its decimal mark, when the numbers do not show it
+        self.export_contents = None         # the file that these answers are for (see file_contents)
         self.names_file = ''                # an autosampler file whose names were loaded into that table
         self.spectral_windows = {}          # wavelengths worked out again from the spectra: {wavelength: window}
         self.calibration_choices = {}       # calibration standards left out in Step 4: {element: measurements}
@@ -3413,6 +3439,10 @@ class PlasmattiWizard(QWizard):
         self.next()
 
     # -- state --
+    def forget_export_answers(self):
+        """The layout, unit and decimal mark belong to one file: they are asked again for another one."""
+        self.export_profile = self.export_unit = self.export_decimal = self.export_contents = None
+
     def reset_project(self):
         self.project = None
         self.report = None

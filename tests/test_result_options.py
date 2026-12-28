@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from plasmatti_target import load
+from plasmatti_target import HAVE_QT, load
 
 P, COMMAND, COMMAND_ENV = load()
 
@@ -166,6 +166,7 @@ class InstrumentResults(unittest.TestCase):
             self.assertIn('It is not the total uncertainty of the result.', words)
             self.assertIn(P.APP_CITATION_TEXT, words)
 
+    @unittest.skipUnless(HAVE_QT, 'PySide6 not installed')
     def test_the_option_and_the_table_in_the_window(self):
         from PySide6.QtWidgets import QApplication
         app = QApplication.instance() or QApplication([])

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from decimal import Decimal
 from pathlib import Path
 from statistics import mean
 from statistics import stdev
@@ -86,10 +87,18 @@ def _unit_tokens(text):
     return t.replace('μ', 'µ')
 
 
+# The short forms are known by their capital M: "nm" and "mm" are lengths (a wavelength is given in nm), not nM and mM.
+MOLAR_SHORT_RE = re.compile(r'(?<![A-Za-zµ/])(nM|mM|[uUµ]M|Um|M)(?![A-Za-z0-9/])')
+
+
 def vendor_molar_unit(text):
     """The unit, when the text gives an amount of substance per liter (µM, mmol/L), or None."""
     t = _unit_tokens(text)
-    for unit in sorted(VENDOR_MOLAR_UNITS, key=len, reverse=True):
+    written = unicodedata.normalize('NFKC', str(text or '')).replace(' ', '').replace('μ', 'µ')
+    short = MOLAR_SHORT_RE.search(written)
+    if short:
+        return short.group(1).casefold().replace('μ', 'µ')
+    for unit in sorted((u for u in VENDOR_MOLAR_UNITS if '/' in u), key=len, reverse=True):
         if re.search(r'(?<![a-zµ/])' + re.escape(unit) + r'(?![a-z0-9/])', t):
             return unit
     return None
@@ -124,10 +133,11 @@ def vendor_unit_factor(text, element=None, solid=False):
 def _vendor_unit_factor_solution(text, element=None):
     """The factor to mg/L of a unit written in a header or a unit cell ("Y (ppb)", "Conc (µg/L)"), or None. An
     amount of substance (µM, mmol/L) is converted with the element's standard atomic weight, so it needs the element."""
-    t = _unit_tokens(text)
-    for unit in sorted(VENDOR_UNITS, key=len, reverse=True):
-        if re.search(r'(?<![a-zµ])' + re.escape(unit.replace('μ', 'µ')) + r'(?![a-z0-9])', t):
-            return VENDOR_UNITS[unit]
+    # as one word ("mg / L") and with its spaces ("Gehalt mg/L")
+    for t in (_unit_tokens(text), ' '.join(unicodedata.normalize('NFKC', str(text or '')).casefold().split()).replace('μ', 'µ')):
+        for unit in sorted(VENDOR_UNITS, key=len, reverse=True):
+            if re.search(r'(?<![a-zµ])' + re.escape(unit.replace('μ', 'µ')) + r'(?![a-z0-9])', t):
+                return VENDOR_UNITS[unit]
     molar = vendor_molar_unit(text)
     if molar and element in ATOMIC_WEIGHTS:
         return VENDOR_MOLAR_UNITS[molar] * ATOMIC_WEIGHTS[element]
@@ -164,11 +174,16 @@ def read_spreadsheet_ml(path):
     if b'<!DOCTYPE' in raw[:20000] or b'<!ENTITY' in raw:
         raise ValueError(f'{p.name}: the XML file declares a document type or entities, which Plasmatti does not read.')
     ss = '{%s}' % SPREADSHEET_ML
-    rows, in_sheet, done = [], False, False
+    rows, in_sheet, done, percent = [], False, False, set()
     for event, el in ET.iterparse(io.BytesIO(raw), events=('start', 'end')):
         if done:
             break
-        if event == 'start' and el.tag == ss + 'Worksheet':
+        if event == 'end' and el.tag == ss + 'Style':
+            shown = el.find(ss + 'NumberFormat')
+            code = '' if shown is None else shown.get(ss + 'Format') or ''
+            if code == 'Percent' or tables._percent_format(code):
+                percent.add(el.get(ss + 'ID'))
+        elif event == 'start' and el.tag == ss + 'Worksheet':
             in_sheet = True
         elif event == 'end' and el.tag == ss + 'Worksheet':
             done = True
@@ -187,9 +202,13 @@ def read_spreadsheet_ml(path):
                 text = '' if data is None else ''.join(data.itertext())
                 if data is not None and data.get(ss + 'Type') == 'Number':
                     try:
-                        value = float(text)
-                    except ValueError:
+                        in_percent = cell.get(ss + 'StyleID') in percent
+                        value = excel_number(float(Decimal(text) * 100) if in_percent else float(text), in_percent,
+                                             cell.get(ss + 'Formula') is not None)
+                    except (ValueError, ArithmeticError):
                         value = text
+                elif cell.get(ss + 'Formula') is not None and not text:
+                    value = FORMULA_WITHOUT_VALUE
                 else:
                     value = text
                 row.append(value)
@@ -275,6 +294,23 @@ def _internal_standard_lines(rows, profile):
     return {c for c in percent if c.split()[0] in INTERNAL_STANDARD_ELEMENTS and c.split()[0] not in elements} if solution else set()
 
 
+class ExcelNumber(float):
+    """A number of an Excel cell, as Excel shows it (a cell that shows 2 % is 2), with what the cell is."""
+    percent = formula = False
+
+
+FORMULA_WITHOUT_VALUE = 'formula without a saved result'
+
+
+def excel_number(value, percent, formula):
+    """The number with its marks; a plain number stays as it is."""
+    if not (percent or formula) or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return value
+    shown = ExcelNumber(value)
+    shown.percent, shown.formula = percent, formula
+    return shown
+
+
 def read_vendor_table(path):
     """The first sheet of a workbook (also an Excel 2003 XML workbook), or a CSV or text file (separator and
     encoding found from the file), as rows of cell texts. Numbers in a workbook are kept as numbers."""
@@ -286,7 +322,9 @@ def read_vendor_table(path):
         if not sheets:
             raise ValueError(f'{p.name}: the workbook has no sheet.')
         sh = sheets[0]
-        return [[sh.cell(r, c) for c in range(sh.ncols)] for r in range(sh.nrows)]
+        return [[FORMULA_WITHOUT_VALUE if (r, c) in sh.formulas and (r, c) not in sh.cells else
+                 excel_number(sh.shown(r, c), (r, c) in sh.percent, (r, c) in sh.formulas) for c in range(sh.ncols)]
+                for r in range(sh.nrows)]
     raw = p.read_bytes()
     for encoding in ('utf-8-sig', 'utf-16', 'cp1252'):
         try:
@@ -323,17 +361,43 @@ def _vendor_number(value, decimal):
     return importers.number(text, decimal=decimal)
 
 
-def _vendor_decimal(rows, first):
-    """'comma' when the numbers of the export are written with a decimal comma (and no dots), otherwise 'dot'."""
-    comma = dot = 0
-    for row in rows[first:first + 40]:
-        for cell in row:
-            t = _cell_text(cell)
-            if re.fullmatch(r'-?\d+,\d+', t):
-                comma += 1
-            elif re.fullmatch(r'-?\d*\.\d+(?:[eE][-+]?\d+)?', t):
-                dot += 1
-    return 'comma' if comma and not dot else 'dot'
+def _number_columns(rows, profile):
+    """The columns that hold concentrations and their statistics. Names, wavelengths and run numbers are not among them."""
+    if profile['layout'] == 'wide':
+        return [c for c, cell in enumerate(rows[profile['line_row']]) if vendor_channel(cell) is not None]
+    fields_ = ('mean', 'calibration', 'sd', 'rsd', 'nominal')
+    return sorted({profile['columns'][f] for f in fields_ if profile['columns'].get(f) is not None}
+                  | {c for c in profile.get('replicate_cols') or [] if c is not None})
+
+
+_COMMA_SURE = re.compile(r'[+-]?(?:0?,\d+|\d+,(?:\d{1,2}|\d{4,})|\d+,\d+[eE][+-]?\d+|\d{1,3}(?:\.\d{3})+,\d+)(?:[eE][+-]?\d+)?')
+_DOT_SURE = re.compile(r'[+-]?(?:\d*\.\d+|\d{1,3}(?:,\d{3})+\.\d+)(?:[eE][+-]?\d+)?')
+_MARK_UNCLEAR = re.compile(r'[+-]?[1-9]\d{0,2},\d{3}')
+
+
+def _vendor_decimal(rows, profile):
+    """The decimal mark of an export, 'comma' or 'dot', from its concentrations only: the dot of a wavelength (317.933) or
+    of a sample name says nothing about them. Raises VendorDecimalUnclear when every number can mean two things (1,234),
+    and ValueError when the concentrations are written in two ways."""
+    comma = dot = unclear = ''
+    columns = _number_columns(rows, profile)
+    for row in rows[profile.get('first_data_row', 0):]:
+        for c in columns:
+            if c >= len(row) or not isinstance(row[c], str):
+                continue
+            t = re.sub(r"[\s'\u2019]", '', row[c].replace('\u2212', '-'))
+            if _COMMA_SURE.fullmatch(t):
+                comma = comma or t
+            elif _DOT_SURE.fullmatch(t):
+                dot = dot or t
+            elif _MARK_UNCLEAR.fullmatch(t):
+                unclear = unclear or t
+    if comma and dot:
+        raise ValueError(f'The concentrations are written in two ways ("{comma}" and "{dot}"), so Plasmatti cannot read them '
+                         'safely. Export the run again with one decimal mark.')
+    if unclear and not comma and not dot:
+        raise VendorDecimalUnclear(None, unclear)
+    return 'comma' if comma else 'dot'
 
 
 # Elements that are commonly added as internal standards.
@@ -347,6 +411,11 @@ QTEGRA_QUANTITIES = {'mean': 'ExtCal.Average', 'sd': 'ExtCal.STD', 'rsd': 'ExtCa
 # measured solution is used (_to_measured_solution), as for Agilent ICP Expert.
 # 'rep': the concentration of each run (one column per run and line; the run number, from 0, is in the row
 # between the quantity row and the line row), as in a Qtegra export with the individual runs.
+# A column in which the instrument marks its results. A mark that names a saturated detector stops the result; other marks
+# are named in the import notes.
+STATUS_HEADERS = ('flag', 'flags', 'status', 'error', 'errors', 'error code', 'result flag', 'result flags')
+SATURATED_RE = re.compile(r'satur|overflow|off[- ]?scale|detector over', re.I)
+STATUS_FINE = {'', 'ok', 'none', 'no', '-', '0', 'valid', 'good', 'pass', 'passed', 'n/a'}
 LONG_ALIASES = {
     'label': ('solution label', 'sample label', 'sample id', 'sample name', 'sample', 'solution', 'label', 'name'),
     'sequence': ('sequence', 'seq', 'seq.', 'run', 'run no', 'run number', 'measurement', '#', 'no', 'no.', 'index'),
@@ -362,6 +431,7 @@ LONG_ALIASES = {
     'view': ('view', 'plasma view', 'viewing mode'),
     'unit': ('units', 'unit', 'conc units', 'concentration units', 'calib units'),
     'type': ('type', 'solution type', 'sample type'),
+    'status': STATUS_HEADERS,
 }
 
 
@@ -369,6 +439,21 @@ def _vendor_header_key(text):
     t = unicodedata.normalize('NFKC', _cell_text(text)).casefold()
     t = re.sub(r'\[[^\]]*\]|\((?:mg|µg|ug|μg|ng|g)/l\)|\((?:ppm|ppb|ppt)\)', '', t)
     return re.sub(r'\s+', ' ', t).strip()
+
+
+def _check_same_headers(rows, header_row, columns):
+    """Stops when a column that is read has the same header as another one with other values."""
+    keys = [_vendor_header_key(c) for c in rows[header_row]]
+    for c in {x for f, x in columns.items() if x is not None and f not in ('view', 'type', 'time')}:
+        for other in range(len(keys)):
+            if other == c or not keys[c] or keys[other] != keys[c]:
+                continue
+            for row in rows[header_row + 1:]:
+                a, b = (_cell_text(row[x]) if x < len(row) else '' for x in (c, other))
+                if a != b:
+                    raise ValueError(f'Two columns have the header "{_cell_text(rows[header_row][c])}" and hold different values '
+                                     f'("{a}" and "{b}"), so Plasmatti cannot tell which one is right. Remove one of them from '
+                                     'the export.')
 
 
 def detect_vendor_profile(rows):
@@ -397,7 +482,9 @@ def detect_vendor_profile(rows):
                        'mean': at['concentration'], 'calibration': at['unadjusteddata'], 'unit': at['unit'],
                        'sd': at.get('concentrationsd'), 'rsd': at.get('concentration%rsd', at.get('concentrationprsd')),
                        'time': at.get('datetime'), 'weight': at.get('weight'), 'volume': at.get('volume'),
-                       'dilution': at.get('dilution'), 'internal_standard': at.get('internalstandard')}
+                       'dilution': at.get('dilution'), 'internal_standard': at.get('internalstandard'),
+                       'status': at.get('flags')}
+            _check_same_headers(rows, r, columns)
             return {'name': 'Agilent ICP Expert export', 'version': VENDOR_PROFILE_VERSION, 'layout': 'long',
                     'header_row': r, 'first_data_row': r + 1,
                     'columns': {k: v for k, v in columns.items() if v is not None},
@@ -412,7 +499,10 @@ def detect_vendor_profile(rows):
                     found[field_] = c
                     break
         if {'label', 'line', 'mean'} <= set(found):
-            unit = next((_cell_text(c) for c in row if vendor_unit_known(c)), '')
+            _check_same_headers(rows, r, found)
+            # only the header of the concentrations gives their unit: "Wavelength (nm)" and "SD (ppb)" do not
+            mean_header = _cell_text(row[found['mean']])
+            unit = mean_header if vendor_unit_known(mean_header) else ''
             data = next((d for d in rows[r + 1:r + 6] if any(_cell_text(x) for x in d)), [])
             line_cell = _cell_text(data[found['line']]) if found['line'] < len(data) else ''
             if data and vendor_channel(line_cell) is None:
@@ -510,6 +600,10 @@ def _vendor_solutions_wide(rows, profile, decimal, problems):
                     continue
                 if value is None:
                     continue
+                if field_ != 'rsd':
+                    _check_percent_cell(cell, next((u for u in (
+                        _cell_text(rows[unit_row][c]) if unit_row is not None and c < len(rows[unit_row]) else '',
+                        profile.get('default_unit'), _cell_text(rows[line_row][c])) if u), ''), r + 1)
                 if field_ == 'rep':
                     lines[channel].setdefault('_runs', []).append((run_of[c], value * factors[c]))
                     continue
@@ -564,6 +658,13 @@ def _vendor_unit_problem(unit, row_number, solid=False):
     return (where + f'the unit "{unit}" is not one Plasmatti can convert to mg/L (mg/L, ppm, µg/L, ppb or ng/L).')
 
 
+def _check_percent_cell(cell, unit, row_number):
+    """Stops when an Excel cell shows a percentage and the unit of the concentration is another one."""
+    if getattr(cell, 'percent', False) and vendor_solid_unit(unit) not in ('%', 'wt%'):
+        raise ValueError(f'Row {row_number}: the Excel cell shows {float(cell):g} %, and the unit of this concentration is '
+                         f'"{unit}". Correct the unit or the format of the cell in the file.')
+
+
 def _vendor_step(cell, decimal):
     """The last decimal place of an exported number (0.01 for 0.17): its rounding is half of it."""
     text = _cell_text(cell).replace(decimal or '.', '.').lower().split('e')[0]
@@ -589,8 +690,13 @@ def _vendor_solutions_long(rows, profile, decimal, problems):
     timed = any(_cell_text(get(row, f)) for row in rows[profile['first_data_row']:] for f in ('sequence', 'time', 'replicate'))
     starts = None if timed else _solution_blocks(rows, profile)
     block_number, count_key, counted = 0, None, defaultdict(int)
+    names_of_run, marks_found = defaultdict(list), []
     for r in range(profile['first_data_row'], len(rows)):
         row = rows[r]
+        # (a header that ends with empty cells, as in Prodigy exports, says that more values follow)
+        if len(row) > len(header) and _cell_text(header[-1]) and any(_cell_text(x) for x in row[len(header):]):
+            raise ValueError(f'Row {r + 1} has more values than the table has columns, so the values can be in the wrong columns. '
+                             'Export the run again (for example with a semicolon between the columns).')
         label = _cell_text(get(row, 'label'))
         line_text = _cell_text(get(row, 'line'))
         if not label and not line_text:
@@ -607,7 +713,12 @@ def _vendor_solutions_long(rows, profile, decimal, problems):
         unit = _cell_text(get(row, 'unit')) or unit_text
         replicate = _cell_text(get(row, 'replicate'))
         seq_text = _cell_text(get(row, 'sequence'))
-        key = seq_text or (label, _cell_text(get(row, 'time')))
+        if seq_text and not label and current is not None and solutions[current]['run'] == seq_text:
+            label = solutions[current]['label']            # the name is written in the first row of the measurement only
+        # one run number with two names: two measurements, never the values of one under the name of the other
+        key = (seq_text, label) if seq_text else (label, _cell_text(get(row, 'time')))
+        if seq_text and label not in names_of_run[seq_text]:
+            names_of_run[seq_text].append(label)
         has_key = bool(seq_text or _cell_text(get(row, 'time')))
         if starts is not None:
             if r in starts:
@@ -638,29 +749,46 @@ def _vendor_solutions_long(rows, profile, decimal, problems):
             continue
         new = (current is None or key != solutions[current]['key']
                or (starts is None and not has_key and channel in seen_lines and not replicate))
+        if replicate and not new and replicate in solutions[current]['replicates'][channel]:
+            # the replicate numbers start again: the solution was measured once more
+            if has_key:
+                raise ValueError(f'Row {r + 1}: replicate {replicate} of {channel} is given twice for "{label}" in one '
+                                 'measurement, so Plasmatti cannot tell the measurements apart. Export the run again with a '
+                                 'different run number for each measurement.')
+            new = True
         if new:
             current = len(solutions) + 1
             seen_lines = set()
             seq = position = current
+            position_given = False
             try:
                 seq = int(_vendor_number(seq_text, 'dot')) if seq_text else current
             except (TypeError, ValueError):
                 pass
             try:
                 position = int(_vendor_number(get(row, 'position'), 'dot'))
+                position_given = True
             except (TypeError, ValueError):
                 position = seq
             solutions[current] = {'label': label, 'sequence': seq, 'position': position, 'lines': {}, 'key': key,
-                                  'row': r + 1}
+                                  'row': r + 1, 'run': seq_text, 'replicates': defaultdict(list),
+                                  'position_text': _cell_text(get(row, 'position')) if position_given else ''}
             factor = _explicit_factor([get(row, f) for f in ('weight', 'volume', 'dilution')], decimal)
             if factor is not None:
                 solutions[current]['factor'] = factor
         seen_lines.add(channel)
+        if replicate:
+            solutions[current]['replicates'][channel].append(replicate)
         line = solutions[current]['lines'].setdefault(channel, {})
         is_standard = bool(standard_types) and _cell_text(get(row, 'type')).casefold() in standard_types
 
         def factor_for(f, element=channel.split()[0], solid=bool(profile.get('_solid'))):
-            factor = vendor_unit_factor(header_unit.get(f), element, solid) or vendor_unit_factor(unit, element, solid)
+            by_header = vendor_unit_factor(header_unit.get(f), element, solid)
+            by_row = vendor_unit_factor(_cell_text(get(row, 'unit')), element, solid)
+            if by_header and by_row and not math.isclose(by_header, by_row, rel_tol=1e-9):
+                raise ValueError(f'Row {r + 1}: the header "{header_unit.get(f)}" and the unit "{_cell_text(get(row, "unit"))}" of '
+                                 'this row do not agree. Correct the unit in the instrument software and export the run again.')
+            factor = by_header or vendor_unit_factor(unit, element, solid)
             if factor is None and not unit:
                 raise VendorUnitMissing(None, [(label, channel, _cell_text(get(row, 'mean')))])
             if factor is None:
@@ -689,26 +817,48 @@ def _vendor_solutions_long(rows, profile, decimal, problems):
                     line['error'] = f'The export gives "{_cell_text(cell)}" instead of a concentration.'
                 continue
             if value is None:
+                if replicate and f == 'mean':
+                    line.setdefault('missing', []).append(replicate)
                 continue
             if f == 'rsd':
                 line[f] = value
                 continue
+            if f != 'rsd':
+                _check_percent_cell(cell, _cell_text(get(row, 'unit')) or header_unit.get(f) or unit, r + 1)
             if replicate and f == 'mean':
                 line.setdefault('reps', []).append(value * factor_for(f))
             else:
                 line[f] = value * factor_for(f)
                 if f in ('mean', 'calibration'):         # the rounding of the exported number, in mg/L
                     line[f + '_step'] = _vendor_step(cell, decimal) * factor_for(f)
-        for c in rep_cols:
+        measured_reps = [n for n, c in enumerate(rep_cols, 1) if c < len(row) and _cell_text(row[c])]
+        for n, c in enumerate(rep_cols, 1):
             try:
                 value = _vendor_number(row[c] if c < len(row) else '', decimal)
             except ValueError:
                 line['error'] = f'The export gives "{_cell_text(row[c])}" instead of a replicate concentration.'
                 continue
             if value is not None:
+                _check_percent_cell(row[c], _cell_text(get(row, 'unit')) or header_unit.get('mean') or unit, r + 1)
                 line.setdefault('reps', []).append(value * factor_for('mean'))
+            elif measured_reps and n < measured_reps[-1] or (c < len(row) and _cell_text(row[c])):
+                line.setdefault('missing', []).append(n)     # "N/A", or empty between two replicates with a value
+        status = _cell_text(get(row, 'status'))
+        if SATURATED_RE.search(status):
+            line['error'] = f'The instrument marks this measurement with "{status}".'
+        elif status.casefold() not in STATUS_FINE and status not in marks_found:
+            marks_found.append(status)
     if converted:
         problems.append(_molar_note(converted))
+    shared = {k: v for k, v in names_of_run.items() if len(v) > 1}
+    if shared:
+        number, names = next(iter(shared.items()))
+        problems.append(f'{len(shared)} run number(s) have more than one name (for example run {number}: '
+                        + ', '.join(f'"{n}"' for n in names[:3]) + '). Plasmatti reads them as different measurements.')
+    if marks_found:
+        problems.append(f'The instrument marks some results in the column "{header_unit["status"]}" ('
+                        + ', '.join(marks_found[:6]) + (' and others' if len(marks_found) > 6 else '')
+                        + '). Plasmatti does not use these marks. Check them in the instrument software.')
     if any(len(v) > 1 for v in twins.values()):
         measured = {ch for s in solutions.values() for ch in s['lines']}
         problems.append(repeated_lines_note({c: v for c, v in twins.items() if numbered_channel(c, 2) in measured}))
@@ -762,6 +912,33 @@ def _molar_note(elements):
 NAME_REPLICATE_RE = re.compile(r'^(.*\S)\s+-\s+(\d{1,2})$')
 
 
+def names_are_numbered(rows):
+    """Whether a column of a table holds names that all end with a number, "name - 1", below its header."""
+    for c in range(max((len(r) for r in rows), default=0)):
+        texts = [t for t in (_cell_text(r[c]) if c < len(r) else '' for r in rows) if t]
+        found = [i for i, t in enumerate(texts) if NAME_REPLICATE_RE.match(t)]
+        if len(found) > 1 and len(found) == len(texts) - found[0]:
+            return True
+    return False
+
+
+def _numbered_as_replicates(solutions):
+    """Whether "name - 1", "name - 2" are replicates: the software that writes them so does it for every solution of the
+    run. When other solutions have no number, or the numbered ones stand in different places of the autosampler, they
+    are different solutions."""
+    measured = [s for s in solutions.values() if not s.get('instrument_calibration')]
+    matches = [NAME_REPLICATE_RE.match(s['label']) for s in measured]
+    if not all(matches):
+        return False
+    before = None
+    for s, m in zip(measured, matches):
+        now = (m.group(1), int(m.group(2)), s.get('position_text', ''))
+        if before and now[0] == before[0] and now[1] == before[1] + 1 and now[2] != before[2]:
+            return False
+        before = now
+    return True
+
+
 def _join_name_replicates(solutions, problems):
     """Some software (Teledyne Leeman Prodigy) writes each replicate as its own solution: "DRIFT-1 - 1",
     "DRIFT-1 - 2", "DRIFT-1 - 3". Rows that follow each other with the same name, numbered 1, 2, 3 and so on and with
@@ -804,13 +981,15 @@ def _join_name_replicates(solutions, problems):
     return {k: s for k, s in enumerate(out, 1)}
 
 
-def parse_vendor_table(path, profile=None, unit=None):
+def parse_vendor_table(path, profile=None, unit=None, decimal=None):
     """Readings from another instrument's export. Returns (Imported, standards): standards is {sequence: {element:
     nominal mg/L}} when the export gives the standards' concentrations (the repeats of a standard with the same
     name get the same values). Raises VendorLayoutUnknown when the layout is not recognized and no profile is given.
 
     unit: the unit of the concentrations as given by the user. It is used only when the export gives no unit at all;
-    without it, such an export raises VendorUnitMissing, and the user is asked."""
+    without it, such an export raises VendorUnitMissing, and the user is asked.
+    decimal: the decimal mark ('comma' or 'dot') as given by the user, for an export whose numbers do not show it
+    (VendorDecimalUnclear)."""
     if unit and not (vendor_unit_known(unit) or vendor_solid_unit(unit)):
         raise ValueError(f'"{unit}" is not a unit Plasmatti can convert. Use one of these: '
                          + ', '.join(u for u, _ in UNITS_TO_CHOOSE) + '.')
@@ -820,9 +999,9 @@ def parse_vendor_table(path, profile=None, unit=None):
         if chosen is None:
             raise VendorLayoutUnknown(path, rows)
         try:
-            got, standards = parse_vendor_table(path, chosen)
+            got, standards = parse_vendor_table(path, chosen, decimal=decimal)
         except VendorUnitMissing:
-            got, standards = parse_vendor_table(path, {**chosen, 'default_unit': unit})
+            got, standards = parse_vendor_table(path, {**chosen, 'default_unit': unit}, decimal=decimal)
             got.warnings.insert(0, f'The export gives no unit for the concentrations. The user gave the unit {unit} at the '
                                    'import, and all concentrations of the export are read in this unit.')
         else:
@@ -834,8 +1013,17 @@ def parse_vendor_table(path, profile=None, unit=None):
     profile = profile or detect_vendor_profile(rows)
     if profile is None:
         raise VendorLayoutUnknown(path, rows)
-    decimal = profile.get('decimal') or _vendor_decimal(rows, profile.get('first_data_row', 0))
+    try:
+        decimal = decimal or profile.get('decimal') or _vendor_decimal(rows, profile)
+    except VendorDecimalUnclear as exc:
+        raise VendorDecimalUnclear(path, exc.example) from None
     problems = []
+    formulas = sum(1 for row in rows[profile['first_data_row']:] for c in _number_columns(rows, profile)
+                   if c < len(row) and getattr(row[c], 'formula', False))
+    if formulas:
+        problems.append(f'{formulas} number(s) of this file are results of Excel formulas. Plasmatti uses the results that are '
+                        'saved in the file. If the file was changed by another program, open it in Excel, save it and import '
+                        'it again.')
     profile = dict(profile)
     profile['_leave_out'] = _internal_standard_lines(rows, profile) if profile['layout'] == 'wide' else set()
     solid = profile.get('solid')
@@ -863,7 +1051,7 @@ def parse_vendor_table(path, profile=None, unit=None):
         solutions = (_vendor_solutions_wide if profile['layout'] == 'wide' else _vendor_solutions_long)(
             rows, profile, decimal, problems)
     except VendorUnitMissing as exc:
-        if _only_zero_concentrations(path, profile):
+        if _only_zero_concentrations(path, {**profile, 'decimal': decimal}):
             raise ValueError(f'{Path(path).name}: every concentration in this export is zero and has no unit, so the '
                              'instrument software has not calculated concentrations for this run (it was not calibrated '
                              'there). Calibrate the run in the instrument software and export it again.') from None
@@ -874,7 +1062,8 @@ def parse_vendor_table(path, profile=None, unit=None):
                         + ', '.join(sorted(profile['_leave_out'])) + '.')
     if not solutions:
         raise ValueError(f'{Path(path).name}: no measurement rows were found below the headers.')
-    if profile.get('join_name_replicates', True):
+    join = profile.get('join_name_replicates')             # the user's own choice, when the layout was described by hand
+    if join or (join is None and _numbered_as_replicates(solutions)):
         solutions = _join_name_replicates(solutions, problems)
     sequences = [s['sequence'] for s in solutions.values()]
     if len(set(sequences)) != len(sequences):
@@ -908,10 +1097,20 @@ def _imported(path, solutions, problems, source, solid):
                         'in the export are the nominal values, not measurements). A solution measured again under the '
                         'same name as a sample is used as a standard with these concentrations.')
     _to_measured_solution(solutions, problems)
+    gaps, not_measured = [], []
     for s in solutions.values():
         if s.get('instrument_calibration'):
             continue
-        nominal = {}
+        measured = False
+        nominal, wavelength_of = {}, {}
+
+        def give_nominal(channel, value):
+            element = channel.split()[0]
+            if element in nominal and not math.isclose(nominal[element], value, rel_tol=0.01):
+                raise ValueError(f'"{s["label"]}": the export gives two concentrations of {element} for this standard, '
+                                 f'{nominal[element]:g} at {wavelength_of[element]} and {value:g} at {channel}. Correct the standard '
+                                 'in the instrument software and export the run again.')
+            nominal[element], wavelength_of[element] = value, channel
         for channel, line in sorted(s['lines'].items()):
             reps = line.get('reps') or []
             mean_ = line.get('mean', line.get('calibration'))
@@ -926,8 +1125,15 @@ def _imported(path, solutions, problems, source, solid):
             error = line.get('error', '')
             if mean_ is None and not reps and not error:
                 if line.get('nominal'):
-                    nominal[channel.split()[0]] = line['nominal']
+                    give_nominal(channel, line['nominal'])
                 continue
+            measured = True
+            if not error:
+                error = core.statistics_problem(reps, mean_, sd)
+            if line.get('missing'):
+                gaps.append(f'{s["label"]} {channel} (replicate ' + ', '.join(map(str, line['missing'])) + ')')
+                line['note'] = ' '.join(x for x in (line.get('note'), 'The file has no value for replicate '
+                                                    + ', '.join(map(str, line['missing'])) + ', so the others are used.') if x)
             if error:                                    # nothing measured is used from a line with an error
                 reps, mean_, sd, rsd = [], None, None, None
             readings.append(core.Reading(sequence=s['sequence'], position=s['position'], sample_id=s['label'], channel=channel,
@@ -937,8 +1143,9 @@ def _imported(path, solutions, problems, source, solid):
                                     source=os.path.basename(str(path)),
                                     import_notes=[line['note']] if line.get('note') else []))
             if line.get('nominal') and line['nominal'] > 0:
-                element = channel.split()[0]
-                nominal[element] = line['nominal']
+                give_nominal(channel, line['nominal'])
+        if not measured and not nominal:
+            not_measured.append(f'"{s["label"]}"' + (f' (row {s["row"]})' if s.get('row') else ''))
         if nominal:
             standards[s['sequence']] = nominal
             by_name.setdefault(importers.normalized_name(s['label']), nominal)
@@ -949,6 +1156,12 @@ def _imported(path, solutions, problems, source, solid):
             standards[s['sequence']] = dict(by_name[importers.normalized_name(s['label'])])
     if not readings:
         raise ValueError(f'{Path(path).name}: no concentration was found in the export.')
+    if not_measured and not any('they are not imported: ' in p and 'measurement(s) have no values' in p for p in problems):
+        problems.append(f'{len(not_measured)} measurement(s) have no values in the export (empty or N/A), so they are not '
+                        'imported: ' + ', '.join(not_measured[:6]) + (', and others.' if len(not_measured) > 6 else '.'))
+    if gaps:
+        problems.append(f'{len(gaps)} result(s) have a replicate without a value in the export, so only the other replicates are '
+                        'used: ' + ', '.join(gaps[:4]) + (', and others.' if len(gaps) > 4 else '.'))
     means_only = not any(r.replicates for r in readings)
     warnings = list(problems)
     if means_only:
@@ -1021,6 +1234,10 @@ def _to_measured_solution(solutions, problems):
             l['mean'] = l['calibration']
             l['note'] = factor_note(k, exported=True)
         scaled[name] = k
+        for l in s['lines'].values():                     # only the value after the factor: its basis is another one
+            if l.get('mean') is not None and l.get('calibration') is None and not l.get('error'):
+                l['error'] = (f'The instrument multiplied this measurement by {k:.4g}, and the export does not give the '
+                              'concentration in the measured solution at this wavelength. Export the run again with this value.')
     if scaled:
         problems.append(factors_note(scaled, ' (Unadjusted Data)'))
     if mixed:
@@ -1034,6 +1251,16 @@ class VendorLayoutUnknown(ValueError):
         super().__init__(f'{Path(path).name}: the layout of this export is not recognized. Describe its columns once, and '
                          'Plasmatti will remember them for the next file from the same instrument.')
         self.path, self.rows = str(path), rows
+
+
+class VendorDecimalUnclear(ValueError):
+    """Every number of the export can mean two things ("1,234" is 1.234 or 1234): the user is asked for the decimal mark."""
+    def __init__(self, path, example):
+        name = f'{Path(path).name}: ' if path else ''
+        super().__init__(f'{name}the number "{example}" can mean {example.replace(",", ".")} or {example.replace(",", "")}, and no '
+                         'other number of the export shows the decimal mark. Export the run again without separators between '
+                         'thousands.')
+        self.path, self.example = str(path or ''), example
 
 
 # The units the user can choose when an export gives none: (unit, explanation in the window).
@@ -1059,7 +1286,7 @@ def _only_zero_concentrations(path, profile):
     return not any(r.instrument_mean or any(r.replicates) for r in got.readings)
 
 
-def _vendor_import(path, profile, details, unit=None):
+def _vendor_import(path, profile, details, unit=None, decimal=None):
     """Reads another instrument's export with the given profile, or a recognized layout, or a saved profile that
     fits. The standards' nominal concentrations and the profile used go to details (then to the project)."""
     if profile is None and not icp_expert.is_worksheet(path):
@@ -1069,7 +1296,7 @@ def _vendor_import(path, profile, details, unit=None):
     if icp_expert.is_worksheet(path):
         got, standards = parse_worksheet(path)
     else:
-        got, standards = parse_vendor_table(path, profile, unit)
+        got, standards = parse_vendor_table(path, profile, unit, decimal)
     got.vendor = True
     if details is not None:
         details['export_standards'] = {str(k): v for k, v in standards.items()}
@@ -1107,8 +1334,12 @@ def vendor_profile_fits(profile, rows):
     try:
         if profile['layout'] == 'long':
             header = [_vendor_header_key(c) for c in rows[profile['header_row']]]
-            return all(c < len(header) and _vendor_header_key(profile.get('header_names', {}).get(f, '')) == header[c]
-                       for f, c in profile['columns'].items() if c is not None)
+            reps, names = profile.get('replicate_cols') or [], profile.get('replicate_names') or []
+            if len(reps) != len(names):
+                return False
+            return all(c < len(header) and _vendor_header_key(name) == header[c]
+                       for name, c in [(profile.get('header_names', {}).get(f, ''), c) for f, c in profile['columns'].items()
+                                       if c is not None] + list(zip(names, reps)))
         return sum(vendor_channel(c) is not None for c in rows[profile['line_row']]) >= 1 and (
             profile.get('quantity_row') is None or any(_cell_text(c) in (profile.get('quantities') or {}).values()
                                                        for c in rows[profile['quantity_row']]))

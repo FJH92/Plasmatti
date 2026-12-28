@@ -11,13 +11,20 @@ First public release of Plasmatti, the version described in the article (in prep
 * The same calculation rules for every instrument. Blanks and standards can be measured before, between and after the samples, or
   on one side only.
 * Asks about a blank that failed or is very different from the other blanks. You can use it or leave it out.
-* Correction with a calibration line (default) or with one standard, or no correction.
+* Correction with the blank and both standards (default) or with the blank and one standard, or no correction.
+* Shows when the standards are more than 10 % wrong without a correction. If the file contains the calibration of the instrument,
+  Plasmatti proposes which calibration standards to leave out, and calculates the results again.
 * Grubbs' test (default) or Dixon's Q test for outlying replicates (95 %, two-sided). The replicates can also be chosen by hand,
   with a reason.
 * The wavelength of each element is chosen with the calibration standards of the instrument or with the standards measured with the
   samples.
+* Checks imported files before it calculates: unclear decimal marks, missing or different units, repeated names, columns and
+  replicates, impossible statistics, and marks of a saturated detector.
+* An opened project keeps the concentrations of its standards, also if your saved standards changed.
 * Your own limits for one session or always. Plasmatti also calculates without limits.
-* Different dilutions of one sample are compared, and one is recommended for each element.
+* Different dilutions of one sample are compared, and one is recommended for each element if they do not contradict each other.
+* Marks a result if the sample blanks before and after it are different, if it is above the highest standard, or if a standard is
+  more than 10 % wrong.
 * Exports two Excel files with the results, an Excel file with all numbers, a Word document that explains the calculation, and a
   project file. Each file contains the citation. The export calculates each result a second time with separate code.
 * Two demo sessions with invented data, and one real session (anonymized) in `examples/real`.

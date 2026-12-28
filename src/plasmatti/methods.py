@@ -26,7 +26,6 @@ def parse_method_workbook(path):
     overwrite the actual method. Legacy view-unspecified tables are skipped.
     Returns channels in the sheet's column order (the report order).
     """
-    pass
     sheets = tables.read_workbook(path)
     sh = next((s for s in sheets if importers.normalized_name(s.name) == 'results order'), sheets[0])
     wave_row = None
@@ -70,7 +69,6 @@ def parse_method_workbook(path):
 
 def parse_method_csv(path):
     """Plasmatti's portable method CSV (channel, preference_order, dl_mg_l, dl_mg_kg, limit_kind)."""
-    pass
     imported = {}
     sha = core.checksum(str(path))
     reader = csv.DictReader(io.StringIO(importers.decode_file(path)))
@@ -229,7 +227,6 @@ def replace_channel_settings(current, imported, *, method_label='', keep_manual=
     method's values. Manual channel choices are retained only when
     ``keep_manual`` (same method re-applied).
     """
-    pass
     problems = _validate_method_channels(imported)
     if problems:
         raise ValueError('Method table is invalid; nothing was changed:\n' + '\n'.join(problems[:20]))
@@ -312,7 +309,6 @@ def replace_method(project, imported_channels, *, label, source='', sha256='', s
 
 def library_channels(record):
     """The wavelength settings of a method-library record, keyed by wavelength name."""
-    pass
     out = {}
     for data in record['channels']:
         cfg = core.ChannelSetting(**data)
@@ -343,7 +339,6 @@ def master_record(lib=None):
 def master_channels(measured, record, tol=WAVELENGTH_TOLERANCE_NM):
     """Settings for the measured channels from the master table. A measured line matches a master
     line of the same element and view whose wavelength differs by at most `tol` nm."""
-    pass
     table = library_channels(record)
     by_key = defaultdict(list)
     for ch, cfg in table.items():
@@ -455,6 +450,9 @@ def apply_master(project, master, outcome, method):
         # None of the measured lines is in the table: the results are calculated without reporting limits, and each
         # element uses its line with the best standard agreement. Nothing is guessed.
         label = core.NO_LIMIT_TABLE
+        for cfg in project.channels.values():       # also no limits of an earlier table
+            cfg.preference_order = cfg.dl_mg_l = cfg.dl_mg_kg = None
+            cfg.limit_kind, cfg.limit_source, cfg.limit_source_sha256 = 'DL', '', ''
         project.settings.method = label
         project.method_element_order = sorted({core.split_channel(ch)[0] for ch in project.channels})
         project.method_recognition = dict(outcome or {})
@@ -484,7 +482,6 @@ def apply_master(project, master, outcome, method):
 
 def import_method_file(project, path):
     """Import an XLS/XLSX/CSV method table as a complete, validated replacement."""
-    pass
     imported = read_method_file(path)
     return replace_method(project, imported, label=Path(path).stem, source=Path(path).name,
                           sha256=core.checksum(str(path)), status='MANUAL_SELECTED',

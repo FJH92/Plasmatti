@@ -19,6 +19,7 @@ from . import tables
 from . import core
 from . import importers
 from . import methods
+from . import identification
 
 
 # Read an entire history without combining separate analytical runs.
@@ -118,7 +119,6 @@ def save_project(project, path):
     Written to a temporary file first, then moved into place, so a failed save
     never leaves a truncated project.
     """
-    pass
     data = {'schema': PROJECT_SCHEMA, 'app_version': core.APP_VERSION, 'citation': core.APP_CITATION_TEXT,
             'project': asdict(project)}
     text = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False)
@@ -169,7 +169,6 @@ def load_project(path):
 
     Files of older layouts are converted, and unknown fields are kept in `extra_fields`; what was changed is
     written to `migration_notes`. No code is run from the file."""
-    pass
     if Path(path).stat().st_size > 300_000_000:
         raise ValueError('The project file is too large.')
     try:
@@ -179,7 +178,12 @@ def load_project(path):
         raise ValueError(NOT_A_PROJECT) from None
     if schema not in (PROJECT_SCHEMA,) + LEGACY_SCHEMAS:
         raise ValueError(NOT_A_PROJECT)
-    p = data['project']
+    p = data.get('project')
+    lists = {'readings': (list, 'measurements'), 'assignments': (dict, 'types of the solutions'), 'channels': (dict, 'wavelengths'),
+             'settings': (dict, 'settings')}
+    missing = [name for key, (kind, name) in lists.items() if not isinstance(p, dict) or not isinstance(p.get(key), kind)]
+    if missing:
+        raise ValueError(f'This project file is not complete: its {missing[0]} are missing.')
     notes = list(p.get('migration_notes', []))
     if schema in LEGACY_SCHEMAS:
         p = _migrate_v1(p, notes)
@@ -222,4 +226,10 @@ def load_project(path):
             'This project was saved with the example limits of the built-in limit table, which are not valid for your '
             'instrument. They were removed, so the results have no reporting limit now. You can add your own limit table '
             'in step 4.')
+    if not result.automatic_run.get('legacy_pending'):
+        changed = identification.keep_saved_standards(result)
+        if changed:
+            result.migration_notes.append(
+                'Your saved standards have other concentrations now than in this project: ' + ', '.join(changed) + '. The project '
+                'keeps its own concentrations, so its results do not change. To use the new ones, change the standard in Step 2.')
     return result

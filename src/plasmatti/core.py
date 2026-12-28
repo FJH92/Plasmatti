@@ -16,6 +16,8 @@ from typing import List
 from typing import Optional
 from typing import Sequence
 from typing import Tuple
+import contextlib
+import copy
 import csv
 import hashlib
 import math
@@ -88,12 +90,6 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _float(text: Any) -> float:
-    """Legacy generic parser for typed values and vial labels (strict 'auto')."""
-    pass
-    return importers.number(text)
-
-
 def finite_positive(value: float, label: str) -> float:
     """Return `value` as a float; raise ValueError naming `label` if it is missing, not finite or not above zero."""
     if value is None:
@@ -136,6 +132,20 @@ def percent_rsd(values: Sequence[float]) -> float:
     if abs(avg) < 1e-14:
         return 0.0 if abs(s) < 1e-14 else math.inf
     return 100.0 * s / abs(avg)
+
+
+def statistics_problem(replicates, average, sd) -> str:
+    """What is impossible in the statistics of a measurement, or '': a negative SD, or a mean that is smaller or larger than
+    every replicate (more than rounding explains)."""
+    if sd is not None and sd < 0:
+        return f'The file gives a negative standard deviation ({sd:g}).'
+    if average is None or not replicates:
+        return ''
+    room = 0.01 * max(abs(x) for x in replicates) + 0.0006
+    if not min(replicates) - room <= average <= max(replicates) + room:
+        return (f'The file gives a mean of {average:.4g}, but its replicates are between {min(replicates):.4g} and '
+                f'{max(replicates):.4g}.')
+    return ''
 
 
 @dataclass
@@ -338,7 +348,8 @@ class Result:
     replicate_rule: str = ''
     # Information marks (they do not change the category): 'ABOVE_RANGE' (above the highest standard, ↑)
     # 'STANDARD_OFF' (a standard of this result reads more than 10 % from its nominal value, †), 'BLANK_OFF' (only
-    # without correction: the sample blank is not close to zero, ‡) and 'RECOMMENDED' (the recommended dilution, ★).
+    # without correction: the sample blank is not close to zero, ‡), 'BLANKS_DIFFER' (with a correction: the sample blanks
+    # before and after the sample are different, ‡) and 'RECOMMENDED' (the recommended dilution, ★).
     marks: List[str] = field(default_factory=list)
     # The same sample measured at more than one dilution ("LC 27", "LC 27 100x"): the name without the
     # dilution mark, whether this result is the recommended one of the sample, and why.
@@ -395,40 +406,54 @@ def parse_normalized_csv(path: str) -> List[Reading]:
     channel; either mean_mg_l + sd_mg_l or rep1, rep2 and so on. Numbers use a dot as
     the decimal mark (explicit format; commas only as valid thousands groups).
     """
-    pass
     for encoding in ('utf-8-sig', 'cp1252'):
         try:
             with open(path, 'r', encoding=encoding, newline='') as f:
-                rows = list(csv.DictReader(f))
+                table = [row for row in csv.reader(f) if row]
             break
         except UnicodeDecodeError:
             continue
     else:
         raise ValueError('Unable to decode CSV as UTF-8 or Windows-1252.')
-    if not rows:
+    if len(table) < 2:
         raise ValueError('No rows in normalized CSV.')
-
-    def normalized(row):
-        return {str(k).strip().lower(): v for k, v in row.items() if k is not None}
+    header = [x.strip().lower() for x in table[0]]
+    twice = sorted({x for x in header if x and header.count(x) > 1})
+    if twice:
+        raise ValueError(f'The CSV file has more than one column "{twice[0]}". Keep one of them.')
+    for i, row in enumerate(table[1:], start=2):
+        if any(x.strip() for k, x in enumerate(row) if k >= len(header) or not header[k]):
+            raise ValueError(f'CSV row {i} has a value in a column without a header.')
+    rows = [dict(zip(header, row)) for row in table[1:]]
 
     def num(text):
         return importers.number(text, decimal='dot')
     result = []
     for i, original in enumerate(rows, start=2):
-        row = normalized(original)
+        row = original
         required = ('sequence', 'position', 'sample_id', 'channel')
         if any(not (row.get(k) or '').strip() for k in required):
             raise ValueError(f'CSV row {i}: expected columns sequence, position, sample_id and channel.')
         channel = row['channel'].strip()
         split_channel(channel)
         rep_keys = sorted((k for k in row if re.fullmatch(r'rep\d+', k)), key=lambda k: int(k[3:]))
-        reps = [num(row[k]) for k in rep_keys if str(row[k] or '').strip()]
+        given = [k for k in rep_keys if str(row[k] or '').strip()]
+        if given != rep_keys[:len(given)] or [int(k[3:]) for k in given] != list(range(1, len(given) + 1)):
+            raise ValueError(f'CSV row {i}: a replicate between two others is missing. Write the replicates as rep1, rep2 and so '
+                             'on, without a gap.')
+        reps = [num(row[k]) for k in given]
         avg = num(row['mean_mg_l']) if (row.get('mean_mg_l') or '').strip() else None
         sd = num(row['sd_mg_l']) if (row.get('sd_mg_l') or '').strip() else None
         error = str(row.get('instrument_error', '') or '').strip()
         if not reps and avg is None and not error:
             raise ValueError(f'CSV row {i}: expected mean_mg_l, rep1, rep2 and so on, or an explicit instrument_error.')
         rsd = num(row['rsd_pct']) if (row.get('rsd_pct') or '').strip() else None
+        impossible = statistics_problem(reps, avg, sd)
+        if impossible:
+            raise ValueError(f'CSV row {i}: {impossible}')
+        for k in ('sequence', 'position'):
+            if num(row[k]) != int(num(row[k])):
+                raise ValueError(f'CSV row {i}: {k} must be a whole number.')
         count = int(num(row['replicate_count'])) if (row.get('replicate_count') or '').strip() else len(reps)
         result.append(Reading(
             sequence=int(num(row['sequence'])), position=int(num(row['position'])),
@@ -450,7 +475,6 @@ def auto_assign(readings: Sequence[Reading]) -> Dict[int, Assignment]:
     An earlier development build had a second, divergent classifier here. The roles come
     from plasmati_automation.identify() for the GUI, CLI and this function.
     """
-    pass
     project = Project(list(readings), _initial_assignments(readings), lines_for_run(readings))
     identification.identify(project)
     return project.assignments
@@ -578,8 +602,11 @@ def interpolate(seq: int, a_seq: int, a_value: float, b_seq: int, b_value: float
 
 
 def reporting_decimals(value: float) -> int:
-    """Number of decimals for a value: 3 below 10, 2 below 100, 1 below 1000, otherwise 0."""
+    """Number of decimals for a value: 3 below 10, 2 below 100, 1 below 1000, otherwise 0. A value that would be shown as
+    zero gets two significant digits."""
     mag = abs(float(value))
+    if 1e-9 < mag < 0.0005:                  # would be shown as 0.000: two significant digits instead (0.0002 -> 0.00020)
+        return 1 - math.floor(math.log10(mag))
     return 3 if mag < 10 else 2 if mag < 100 else 1 if mag < 1000 else 0
 
 
@@ -591,7 +618,8 @@ def display_decimals(value: float, uf: float = 1.0) -> int:
     digits are shown: 0.123 mg/L = 0.000123 g/L = 123 µg/L."""
     base = value / uf
     dp = reporting_decimals(base)
-    dp = min(dp, reporting_decimals(round(base, dp)))
+    if abs(base) >= 0.0005:
+        dp = min(dp, reporting_decimals(round(base, dp)))
     return max(0, dp + round(math.log10(1 / uf)))
 
 
@@ -697,7 +725,7 @@ def _standards_plain(project: Project, element: str, channel: str, sample_min: i
             for a in cs:
                 if uncorrected:                 # the instrument's reading itself, no blank subtracted
                     rr = book.get((a.sequence, channel))
-                    if _has_value(rr) and math.isfinite(rr.raw_mean) and rr.raw_mean > 0:
+                    if _has_value(rr) and math.isfinite(rr.raw_mean):     # also zero or below: a wrong standard
                         val = (a.sequence, rr.raw_mean)
                         break
                     continue
@@ -1118,7 +1146,8 @@ STANDARD_CHECK_TOLERANCE = 0.10      # a standard reading more than 10 % off its
 # The RSD of a result after the blank is subtracted (V7): a quantified result above this needs attention. At the
 # limit of quantification, LOQ = 10 s (Eurachem 2025, section 5.3; ICH Q2(R2) 3.2.3), the RSD is about 10 %.
 CORRECTED_RSD_LIMIT = 10.0
-MARK_SYMBOLS = {'RECOMMENDED': '\u2605', 'ABOVE_RANGE': '\u2191', 'STANDARD_OFF': '\u2020', 'BLANK_OFF': '\u2021'}
+MARK_SYMBOLS = {'RECOMMENDED': '\u2605', 'ABOVE_RANGE': '\u2191', 'STANDARD_OFF': '\u2020', 'BLANK_OFF': '\u2021',
+                'BLANKS_DIFFER': '\u2021'}
 
 
 def mark_symbols(r) -> str:
@@ -1165,27 +1194,39 @@ def _standards_off(d, standards, tolerance=None):
         (s0, v0), (s1, v1) = standards[level]
         dev = [(v0 - level) / level, (v1 - level) / level]
         which = 'standard' if d.get('uncorrected') else 'standard used for this result'
-        if max(abs(x) for x in dev) > tolerance and s0 == s1:
+        if max(abs(x) for x in dev) > tolerance + 1e-9 and s0 == s1:
             # standards on one side of the samples only: one reading
             out.append(f'The {level:g} mg/L {which} reads {v0:.4g} ({100 * dev[0]:+.0f} %): more '
                        f'than {tolerance:.0%} from its nominal value; the result may be biased.')
-        elif max(abs(x) for x in dev) > tolerance:
+        elif max(abs(x) for x in dev) > tolerance + 1e-9:
             out.append(f'The {level:g} mg/L {which} reads {v0:.4g} before ({100 * dev[0]:+.0f} %) and '
                        f'{v1:.4g} after the samples ({100 * dev[1]:+.0f} %): more than {tolerance:.0%} from its nominal '
                        'value; the result may be biased.')
     return out
 
 
+def standards_everywhere(ctx, element, channel):
+    """The standards of one wavelength around every block of samples: [(level, (sequence, reading) before, (sequence,
+    reading) after)]. In a run with one block these are the standards before and after all samples."""
+    found = []
+    for part in ctx.segment_contexts():
+        for level, (before, after) in sorted(part.standards(element, channel).items()):
+            if (level, before, after) not in found:
+                found.append((level, before, after))
+    return found
+
+
 def standard_checks(ctx, selected, tolerance=STANDARD_CHECK_TOLERANCE):
     """Standards of the selected wavelengths whose blank-corrected reading is more than
     `tolerance` (fraction) away from the nominal value, before or after the samples.
     Information only: nothing in the calculation changes."""
-    out = []
+    out, seen = [], set()
     for element, channel in sorted(selected.items()):
-        for level, ((s0, v0), (s1, v1)) in sorted(ctx.standards(element, channel).items()):
+        for level, (s0, v0), (s1, v1) in standards_everywhere(ctx, element, channel):
             dev = [(v0 - level) / level, (v1 - level) / level]
-            if max(abs(d) for d in dev) > tolerance:
-                out.append({'element': element, 'channel': channel, 'level': level,
+            if max(abs(d) for d in dev) > tolerance + 1e-9 and (channel, level, s0, s1) not in seen:
+                seen.add((channel, level, s0, s1))
+                out.append({'element': element, 'channel': channel, 'level': level, 'unit': own_unit(ctx.project, 'mg/L'),
                             'before': v0, 'after': v1, 'before_pct': 100 * dev[0], 'after_pct': 100 * dev[1],
                             'sequences': [s0, s1]})
     return out
@@ -1196,7 +1237,7 @@ def standard_check_text(check):
     def pct(x):
         return f'{x:+.0f} %'
     lvl = f"{check['level']:g}"
-    return (f"{check['element']} ({check['channel']}): the {lvl} mg/L standard reads {check['before']:.4g} before "
+    return (f"{check['element']} ({check['channel']}): the {lvl} {check.get('unit', 'mg/L')} standard reads {check['before']:.4g} before "
             f"({pct(check['before_pct'])}) and {check['after']:.4g} after the samples ({pct(check['after_pct'])}).")
 
 
@@ -1245,6 +1286,13 @@ class CorrectionContext:
             self._children[key] = child
         return self._children[key]
 
+    def segment_contexts(self):
+        """The contexts of the segments in run order (the context itself for a run with one segment)."""
+        if not self.segments:
+            return [self]
+        parts = {(c.first, c.last): c for c in (self.for_sample(q) for q in self.segments)}
+        return [parts[k] for k in sorted(parts)]
+
     def segment_list(self):
         """[(first sample, last sample)] of the segments in run order (one entry for a run with one segment)."""
         if not self.segments:
@@ -1275,6 +1323,7 @@ class CorrectionContext:
 
 
 READBACK_KEY = 'calibration_readback'
+FAILED_KEY = 'calibration_failed'
 NO_READBACK_NOTE = ('The file has no calibration standards, so the wavelengths were chosen with the standards measured '
                     'with the samples.')
 
@@ -1288,6 +1337,13 @@ def readback_points(project: Project) -> Dict[str, list]:
         out = {c: p for c, p in out.items() if split_channel(c)[0] != element}
         out.update(record['readback'])
     return out
+
+
+def failed_calibrations(project: Project) -> set:
+    """The wavelengths where the instrument could not calibrate (no rising line; it then reports 0 for every measurement).
+    A wavelength that was worked out again from the spectra has its own line."""
+    extra = project.extra_fields or {}
+    return set(extra.get(FAILED_KEY) or ()) - set(extra.get(spectra.SPECTRAL_KEY) or {})
 
 
 def calibration_scores(project: Project) -> Dict[str, Dict[str, Any]]:
@@ -1411,8 +1467,12 @@ def choose_channels(project: Project, context: Optional[CorrectionContext] = Non
                 warnings.append(f'{element}: no usable wavelength has calibration standards in the file; the wavelength '
                                 'was chosen with the standards measured with the samples.')
         if usable and ctx.low_only(element) is not None:
-            warnings.append(f'{element}: only the {ctx.low_only(element):g} mg/L standard is usable on every wavelength '
-                            '(the higher standard has no usable value); wavelength chosen on that standard.')
+            if len(_planned_levels(project, element)) == 1:
+                warnings.append(f'{element}: the run has one standard ({ctx.low_only(element):g} mg/L), so the wavelength is chosen '
+                                'on that standard.')
+            else:
+                warnings.append(f'{element}: only the {ctx.low_only(element):g} mg/L standard is usable on every wavelength '
+                                '(the higher standard has no usable value); wavelength chosen on that standard.')
         if not usable:
             selected[element] = min(_workable_channels(project, ctx, channels, uncorrected),
                                     key=lambda c: (project.channels[c].preference_order or 999, c))
@@ -1458,7 +1518,11 @@ def _instrument_converted(reading) -> bool:
             and not math.isclose(reading.calibration_mean, reading.instrument_mean, rel_tol=.0001, abs_tol=.000001))
 
 
-DRIFT_NAME_RE = re.compile(r'\s*drift\b', re.I)
+# Names of a drift solution: "DRIFT", "DRIFT-1", "Drift 2x", "DRIFT 3 old", "Drift solution". Another name that starts with
+# the word (a sample from Drift Creek) is asked.
+DRIFT_NAME_RE = re.compile(r'\s*drift(?:[\s_-]*(?:\d+\s*x?|old|new|solution|standard|std|check|control|correction|monitor|'
+                           r'iapso|[a-d]\b))*\s*$', re.I)
+DRIFT_WORD_RE = re.compile(r'\s*drift\b', re.I)
 DRIFT_NOTE_START = 'Corrected with the drift solution'
 
 
@@ -1477,7 +1541,7 @@ def drift_correction(project, book, channel, sequence):
         if r is None or r.instrument_error or not _has_value(r):
             continue
         value, sd = r.raw_mean, r.raw_sd
-        rsd = 100 * sd / value if sd is not None and value else None
+        rsd = 100 * sd / value if sd is not None and value else (abs(r.instrument_rsd) if r.instrument_rsd is not None else None)
         if not (value > 0) or (rsd is not None and rsd > CORRECTED_RSD_LIMIT):
             skipped.append(a.sequence)
             continue
@@ -1775,6 +1839,35 @@ def _correct_sample(reading: Reading, project: Project, book: Dict[Tuple[int, st
                 slope=None, intercept=None, **candidates)
 
 
+@contextlib.contextmanager
+def unchanged_on_error(project):
+    """Gives the project its readings, extra fields and decisions back when the change inside fails."""
+    readings = [(r, {k: list(v) if isinstance(v, list) else v for k, v in r.__dict__.items()}) for r in project.readings]
+    extra, log = copy.deepcopy(project.extra_fields), list(project.decision_log)
+    try:
+        yield
+    except Exception:
+        for r, old in readings:
+            r.__dict__.update(old)
+        project.extra_fields, project.decision_log = extra, log
+        raise
+
+
+def _blanks_around(project, book, sequence, channel):
+    """The readings of the sample blanks before and after a sample, or [] when there is only one blank for it."""
+    try:
+        before, after = _bracket_samples(project.assignments, sequence, ('Sample blank', 'Both blanks'), one_side=True)
+        return [] if before == after else [book[(b, channel)].raw_mean for b in (before, after)]
+    except (KeyError, ValueError):
+        return []
+
+
+def own_unit(project, text):
+    """A text about measured concentrations in the unit of this session: an instrument calibrated with solid standards gives
+    mg/kg, not mg/L."""
+    return text.replace('mg/L', 'mg/kg') if project.settings.sample_type == SOLID_CALIBRATED else text
+
+
 def _sd_text(sd: Optional[float], value: float, uf: float = 1.0) -> str:
     if sd is None:
         return NO_SD
@@ -1846,6 +1939,9 @@ def analyze(project: Project) -> Analysis:
             if r is None:
                 raise ValueError('Selected analytical channel was not measured for this sample.')
             raw = r.raw_mean
+            if ch in failed_calibrations(project):
+                raise ValueError('The instrument has no calibration line at this wavelength, because the intensity does not '
+                                 'increase with the concentration. Choose another wavelength.')
             try:
                 d = _correct_sample(r, project, book, first, last, ctx)
             except ValueError as exc:
@@ -1931,18 +2027,32 @@ def analyze(project: Project) -> Analysis:
                     # the replicates agree as measured, but after the blank is subtracted the result is imprecise
                     flags.append('HIGH_CORRECTED_RSD')
                     notes.append(('The RSD of the replicates is ' if d.get('uncorrected') else
-                                  'After the blank is subtracted, the RSD of the replicates is ') +
-                                 f'{100 * sd_corr / abs(avg_corr):.3g} %: more than {CORRECTED_RSD_LIMIT:g} %, the RSD '
-                                 'expected at the limit of quantification. The result is imprecise.')
+                                  'After the correction, the RSD of the replicates is ') +
+                                 f'{100 * sd_corr / abs(avg_corr):.3g} %: more than {CORRECTED_RSD_LIMIT:g} %. The result is '
+                                 'imprecise.')
             near = d.get('checked_blank')
-            if near is not None and cfg.dl_mg_l is not None and abs(near) > max(cfg.dl_mg_l, 0.10 * abs(avg_corr)):
+            own = cfg.dl_mg_kg if calibrated_solid else cfg.dl_mg_l
+            if near is not None and abs(near) > max(own or 0.0, 0.10 * abs(avg_corr)):
                 marks.append('BLANK_OFF')
-                notes.append(f'{BLANK_OFF_START}: it reads {near:.4g} mg/L at this sample, more than the limit '
-                             f'({cfg.dl_mg_l:g} mg/L) and more than 10 % of the result; the result may be biased.')
+                notes.append(f'{BLANK_OFF_START}: it reads {near:.4g} mg/L at this sample, more than '
+                             + (f'the limit ({own:g} mg/L) and more than ' if own is not None else '')
+                             + '10 % of the result; the result may be biased.')
+            pair = [] if d.get('uncorrected') else _blanks_around(project, book, assn.sequence, ch)
+            if pair and not below and abs(pair[0] - pair[1]) > max(own or 0.0, 0.10 * abs(avg_corr)):
+                marks.append('BLANKS_DIFFER')
+                notes.append(f'The sample blanks before and after this sample are different: {pair[0]:.4g} and {pair[1]:.4g} mg/L. The '
+                             'difference is more than '
+                             + (f'the limit ({own:g} mg/L) and more than ' if own is not None else '')
+                             + '10 % of the result; the result may be biased.')
             top = max(_for_sample(ctx, assn.sequence).standards(element, ch) or [0])
             if top and avg_corr > top:
                 notes.append(f'Above the highest standard: {avg_corr:.4g} mg/L in the measured solution is more than the '
                              f'{top:g} mg/L standard (extrapolated; dilute and measure again).')
+                marks.append('ABOVE_RANGE')
+            kept_top = calibration.highest_kept(project, ch)
+            if kept_top and avg_corr > kept_top and 'ABOVE_RANGE' not in marks:
+                notes.append(f'Above the highest standard: {avg_corr:.4g} mg/L in the measured solution is more than the '
+                             f'{kept_top:g} mg/L calibration standard, the highest one that was not left out (extrapolated).')
                 marks.append('ABOVE_RANGE')
             off = _standards_off(d, _for_sample(ctx, assn.sequence).standards(element, ch))
             if off:
@@ -1958,6 +2068,7 @@ def analyze(project: Project) -> Analysis:
         except (ValueError, TypeError, ZeroDivisionError, OverflowError) as exc:
             flags.insert(0, 'BLOCKED')
             notes.append(str(exc))
+        notes = [own_unit(project, n) for n in notes]
         status = ' + '.join(flags) if flags else 'OK'
         units = report_unit(project.settings)
         uf = unit_choices(project.settings.sample_type)[units]
@@ -2027,13 +2138,15 @@ def dilution_groups(results) -> Dict[str, List[int]]:
 
 DILUTION_CHECK_FACTOR = 25    # a dilution can check another one only when it reads at least 25 times the limit
 NOT_CHECKED_START = 'Not checked with another dilution'
+NO_DILUTION_RECOMMENDED = 'no dilution is recommended'
 
 
 def _dilution_choice(analysis, ctx):
     """The recommended result (marked with a star) of each element for a sample measured at more than one dilution. All dilutions
     are reported; the star is only advice.
     0. When the least diluted result is below the limit, it is recommended: a dilution has a higher limit and multiplies the
-       small errors of the blank.
+       small errors of the blank. When a dilution is above its own limit then, the two contradict each other: no star,
+       and the result needs attention.
     1. Of the results inside the calibration range and above the limit, the least diluted is compared with the next
        more diluted one. When they agree within 10 %, the less diluted one is recommended; when they do not (a sign of a
        matrix effect), the comparison goes on from the more diluted one. The more diluted solution must read at
@@ -2095,7 +2208,7 @@ def _dilution_choice(analysis, ctx):
             if rest and below(rest[0]) and not above(rest[0]):
                 chosen = rest[0]
                 why = 'the least diluted result; it is below the limit, and a dilution has a higher limit'
-                contradict = [r for r in inside if can_check(r)]
+                contradict = [r for r in rest[1:] if not below(r)]      # a dilution cannot contain more than the sample
             elif inside:
                 k, agreed = 0, None
                 while k + 1 < len(inside) and can_check(inside[k + 1]):
@@ -2129,22 +2242,21 @@ def _dilution_choice(analysis, ctx):
                 why = 'no dilution gave a result'
             chosen.dilution_used = True
             others = [r for r in rs if r is not chosen]
-            if usable(chosen):
+            if usable(chosen) and not contradict:
                 chosen.marks.append('RECOMMENDED')
-            chosen.dilution_note = (f'Recommended dilution of {name}: {label(chosen)}, {why}.' + (f' {check}' if check else '')
+            chosen.dilution_note = ((f'For {name}, {NO_DILUTION_RECOMMENDED}: {label(chosen)} is below the limit, but a dilution is above '
+                                     'its limit. Check the names, the dilutions and the blanks.' if contradict else
+                                     f'Recommended dilution of {name}: {label(chosen)}, {why}.') + (f' {check}' if check else '')
                                     + ' All dilutions: ' + '; '.join(f'{label(r)} {r.reported} {r.units}' for r in rs) + '.')
             chosen.notes.insert(0, chosen.dilution_note)
             for r in others:
-                r.dilution_note = f'Another dilution of {name} is recommended: {label(chosen)}, {why}.'
+                r.dilution_note = (f'The dilutions of {name} do not agree, so none is recommended.' if contradict else
+                                   f'Another dilution of {name} is recommended: {label(chosen)}, {why}.')
                 r.notes.insert(0, r.dilution_note)
             if contradict:
                 chosen.flags.append('DILUTIONS_DIFFER')
                 chosen.category = result_category(chosen.flags)
                 chosen.status = ' + '.join(chosen.flags)
-                chosen.notes.insert(1, f'The recommended {label(chosen)} is below the limit, but a dilution reads at least '
-                                       f'{DILUTION_CHECK_FACTOR} times the limit: '
-                                       + '; '.join(f'{label(o)} {o.reported} {o.units}' for o in contradict)
-                                       + '. Check the sample names and dilutions.')
             elif chosen in inside:
                 # the recommended result against every other dilution that can be compared with it (V6)
                 differ = []
@@ -2294,7 +2406,6 @@ def load_method_config(path: str, channels: Dict[str, ChannelSetting]) -> int:
     Validated before anything changes; channels the table does not define are
     reset to unresolved (no preference/limit). Manual choices are cleared.
     """
-    pass
     imported = methods.read_method_file(path)
     new, matched = methods.replace_channel_settings(channels, imported, method_label=Path(path).stem)
     channels.clear()
@@ -2356,7 +2467,9 @@ def make_project(readings: Sequence[Reading], paths: Sequence[str] = (), demo: b
     database = next((str(p) for p in paths if winlab_db.is_instrument_database(p)), None) if day else None
     if database:
         # the calibration standards, for choosing the wavelengths; kept in the project, so it can be reopened without the database
-        project.extra_fields[READBACK_KEY] = spectra.calibration_readback(database, day['key'])
+        project.extra_fields[READBACK_KEY], failed = spectra.calibration_of_day(database, day['key'])
+        if failed:
+            project.extra_fields[FAILED_KEY] = failed
     if project.source_comparison.get('solid_calibrated'):
         project.settings.sample_type = SOLID_CALIBRATED
         project.settings.sample_type_source = 'the export gives concentrations in the solid sample'

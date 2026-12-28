@@ -25,13 +25,14 @@ from . import winlab_db
 
 
 def load_files(paths: Sequence[str], autosampler_path: Optional[str] = None, details=None,
-               session=None, names=None, profile=None, unit=None) -> Tuple[List[core.Reading], List[str]]:
+               session=None, names=None, profile=None, unit=None, decimal=None) -> Tuple[List[core.Reading], List[str]]:
     """session: the day to read from an instrument database (results.mdb), as its key.
     names: sample names the analyst edited for a database import, {measurement: name}.
     profile: how to read the export of another instrument (see parse_vendor_table), when it is not recognized.
-    unit: the unit of the concentrations, for an export of another instrument that gives none (for example 'mg/L')."""
+    unit: the unit of the concentrations, for an export of another instrument that gives none (for example 'mg/L').
+    decimal: 'comma' or 'dot', for an export of another instrument whose numbers do not show the decimal mark."""
     return load_run_files(paths, autosampler_path=autosampler_path, details=details, session=session, names=names,
-                          profile=profile, unit=unit)
+                          profile=profile, unit=unit, decimal=decimal)
 # Explicit adapters for the file layouts of WinLab32 sessions of 2016--2026.
 #
 # Raw records, summary exports, edited calculation workbooks and final reports
@@ -81,7 +82,9 @@ def number(value, *, decimal='auto'):
         if not math.isfinite(result):
             raise ValueError('Nonfinite number.')
         return result
-    text = unicodedata.normalize('NFKC', str(value)).strip().replace('−', '-').replace(' ', '')
+    text = unicodedata.normalize('NFKC', str(value)).strip().replace('−', '-')
+    if re.search(r"\d[\s'’]+[\d.,]", text) and not _SPACED_THOUSANDS.match(text):
+        raise ValueError(f'Not a numerical value: {value!r}')
     text = re.sub(r"[\s'’]", '', text)
     if not text or any(c in text for c in '<>~='):
         raise ValueError(f'Not a numerical value: {value!r}')
@@ -117,6 +120,7 @@ def number(value, *, decimal='auto'):
     return result
 
 
+_SPACED_THOUSANDS = re.compile(r"^[+\-]?\s*\d{1,3}(?:[\s'’]\d{3})+(?:[.,]\d+)?$")                       # 1 234,5 and 1'234.5
 _COMMA_DECIMAL = re.compile(r'^[+\-]?(?:0?,\d+|0,\d+|\d+,(?:\d{1,2}|\d{4,}))$')      # 0,5046 and 12,5 (never thousands)
 _POINT_DECIMAL = re.compile(r'^[+\-]?(?:\d*\.\d+|\d{1,3}(?:,\d{3})+\.\d+)$')          # 0.5046 and 1,000.5
 _BOTH_COMMA = re.compile(r'^[+\-]?\d{1,3}(?:\.\d{3})+,\d+$')                          # 1.000,5
@@ -215,7 +219,6 @@ def parse_crystal_csv(path):
     repeated values are NOT deduplicated. The actual sample concentration is
     the second concentration, not net intensity or calibration concentration.
     """
-    pass
     results = {}
     warnings = []
     for lineno, row in enumerate(csv.reader(io.StringIO(decode_file(path))), 1):
@@ -391,7 +394,6 @@ def parse_perkinelmer_replicate_pdf(path, precision=None):
     keyed by (sequence, channel), for tolerance-aware cross-checks.
     Scanned image-only PDFs are unsupported (no silent OCR).
     """
-    pass
     doc = _open_pdf(path)
     if len(doc) == 0:
         raise ValueError('The PDF has no pages.')
@@ -532,7 +534,6 @@ def _after(row, label):
 
 def parse_summary_workbook(path):
     """Untouched 28-column and cleaned 5/6-column AVG+STDEV reports."""
-    pass
     out = []
     ordinal = 0
     ident = None
@@ -596,7 +597,6 @@ def parse_average_workbook(path):
     """Wide untouched AVG report, with channel headers and a mg/L units row.
     Edited workbooks are explicitly refused as primary acquisition data.
     """
-    pass
     sheets = tables.read_workbook(path)
     for sh in sheets:
         for (r, c), v in sh.cells.items():
@@ -802,7 +802,7 @@ def classify_workbook(path):
 
 
 def load_run_files(paths, *, prefer='auto', autosampler_path=None, details=None, session=None, names=None,
-                   profile=None, unit=None):
+                   profile=None, unit=None, decimal=None):
     """Import ONE run. Source selection is explicit: instrument database > native CSV > PDF > summary >
     untouched AVG. The first readable kind is the measurement source; a replicate PDF given together with the
     CSV is not read. Related files are not added as extra replicates. Multiple primary candidates need an
@@ -810,7 +810,6 @@ def load_run_files(paths, *, prefer='auto', autosampler_path=None, details=None,
 
     ``details`` (optional dict) receives the structured comparison with an AVG+STDEV workbook.
     """
-    pass
     files = [str(Path(p)) for p in paths if Path(p).is_file() and not Path(p).name.startswith(('._', '~$'))]
     sidecars = [p for p in files if (autosampler_path and Path(p) == Path(autosampler_path)) or 'autosampler' in Path(p).stem.casefold()]
     measurement_files = [p for p in files if p not in sidecars]
@@ -888,9 +887,9 @@ def load_run_files(paths, *, prefer='auto', autosampler_path=None, details=None,
                     elif profile is None and all(k in header for k in ('sequence', 'sample_id', 'channel')):
                         got = Imported(core.parse_normalized_csv(path), [], 'Plasmatti normalized CSV')
                     else:
-                        got = vendor_exports._vendor_import(path, profile, details, unit)
+                        got = vendor_exports._vendor_import(path, profile, details, unit, decimal)
                 elif kind == 'vendor':
-                    got = vendor_exports._vendor_import(path, profile, details, unit)
+                    got = vendor_exports._vendor_import(path, profile, details, unit, decimal)
                 elif kind == 'pdf':
                     prec = {}
                     got = Imported(parse_perkinelmer_replicate_pdf(path, precision=prec), [], 'PerkinElmer replicate PDF')
@@ -904,7 +903,8 @@ def load_run_files(paths, *, prefer='auto', autosampler_path=None, details=None,
                     continue
                 if got.readings:
                     successful.append((path, got))
-            except (vendor_exports.VendorLayoutUnknown, vendor_exports.VendorUnitMissing) as exc:
+            except (vendor_exports.VendorLayoutUnknown, vendor_exports.VendorUnitMissing,
+                    vendor_exports.VendorDecimalUnclear) as exc:
                 unknown_layout = unknown_layout or exc
                 errors.append(str(exc))
             except Exception as exc:

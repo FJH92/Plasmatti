@@ -5,10 +5,13 @@ import unittest
 from unittest import mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from plasmatti_target import ROOT, load
+from plasmatti_target import HAVE_QT, ROOT, load
 
 P, COMMAND, COMMAND_ENV = load()
-from plasmatti.gui import wizard  # noqa: E402
+if HAVE_QT:
+    from plasmatti.gui import wizard
+else:
+    raise unittest.SkipTest('PySide6 not installed')
 
 REAL = ROOT / 'examples' / 'real' / 'Plasmatti 1.0.0 output' / 'Project.plasmatti.json'
 

@@ -707,7 +707,7 @@ def describe_export(parent, path, rows):
     nv.addLayout(left)
     nv.addStretch(1)
     join = QCheckBox('Rows named "Sample - 1" and "Sample - 2" are replicates')
-    join.setChecked(True)
+    join.setChecked(vendor_exports.names_are_numbered(rows))
     left.addRow('Row with the column names', header_row)
     left.addRow('First row with measurements', first_row)
     for key, text, optional in fields:
@@ -767,7 +767,7 @@ def describe_export(parent, path, rows):
     def profile():
         p = {'name': f'Export like {Path(path).name}', 'version': vendor_exports.VENDOR_PROFILE_VERSION,
              'layout': 'wide' if wide_btn.isChecked() else 'long', 'first_data_row': first_row.value() - 1,
-             'default_unit': state.get('unit', ''), 'join_name_replicates': join.isChecked()}
+             'default_unit': state.get('unit', ''), 'decimal': state.get('decimal'), 'join_name_replicates': join.isChecked()}
         if p['layout'] == 'long':
             cols = {k: b.currentData() for k, b in boxes.items() if b.currentData() is not None}
             p.update({'header_row': header_row.value() - 1, 'columns': cols,
@@ -806,6 +806,13 @@ def describe_export(parent, path, rows):
             state['unit'] = unit
             check()
             return
+        except vendor_exports.VendorDecimalUnclear as exc:
+            state['decimal'] = ask_export_decimal(dialog, path, exc.example)
+            if state['decimal'] is None:
+                result.setText('The decimal mark is not clear. Click "Check the whole file" again to choose it.')
+                return
+            check()
+            return
         except Exception as exc:
             result.setText(f'Plasmatti cannot read the file with these columns. {exc}')
             changed()
@@ -842,7 +849,8 @@ def describe_export(parent, path, rows):
     if dialog.exec() != QDialog.Accepted or 'profile' not in state:
         return None
     try:
-        vendor_exports.save_vendor_profile(state['profile'])
+        # the unit and the decimal mark that the user gave belong to this file only: they are asked again for the next one
+        vendor_exports.save_vendor_profile({**state['profile'], 'default_unit': '', 'decimal': None})
     except OSError as exc:
         ui.warn(parent, 'The columns were not remembered', f'Plasmatti uses them now, but it could not save them for the next file. {exc}')
     return state['profile']
@@ -1279,12 +1287,13 @@ RULE_DETAILS = {
         'instrument measures 21.0 mg/L. For a sample, the instrument measures 10.0 mg/L. The blank is zero.\n'
         '## With the blank and both standards (default)\n'
         'Plasmatti draws a line through the blank, the low standard and the high standard. It uses this line to correct the sample. '
-        'The result of the example is 9.50 mg/L. All standards are used, so the results have no jump between low and high '
-        'concentrations.\n'
+        'The result of the example is 9.50 mg/L. The results have no jump between low and high concentrations. If there are more '
+        'than two concentrations, Plasmatti uses the lowest and the highest one, and only checks the others.\n'
         '## With the blank and one standard\n'
         'Plasmatti uses only one standard for each result. If the instrument measured at most half of the high standard, it uses the '
         'low standard. Otherwise, it uses the high standard. In the example, the low standard reads 10 % too high, so the result is '
-        '10.0 / 1.10 = 9.09 mg/L.\n'
+        '10.0 / 1.10 = 9.09 mg/L. Results just below and just above this border are corrected with different standards, so they can '
+        'differ if the two standards do not agree.\n'
         '## No correction\n'
         'The result is the value of the instrument, 10.0 mg/L. The blank is not subtracted. Plasmatti still checks the blanks and the '
         'standards, and it marks a result if a standard is more than 10 % wrong or if the sample blank is not close to zero.\n'
@@ -1325,7 +1334,8 @@ RULE_DETAILS = {
         '## Keep all replicates\n'
         'No replicate is removed. The mean of the example stays 5.16 mg/L.\n'
         '## Rules for both tests\n'
-        'At most one replicate is removed from a result. A result needs at least 4 replicates for the test. If you added limits, only '
+        "At most one replicate is removed from a result. Grubbs' test is used with 4 to 30 replicates, and Dixon's Q test with 4 to "
+        '10. If you added limits, only '
         'results at or above the limit are tested, because a smaller result is written as "<" and its limit.\n'
         'You can also choose the replicates of a result yourself in Step 5.\n'
         '## Formulas\n'
@@ -1433,7 +1443,7 @@ class RulesPanel(QWidget):
                 ('single_standard', 'With the blank and one standard',
                  'Low results are corrected with the low standard, and high results with the high standard.'),
                 ('instrument', 'No correction',
-                 'The results of the instrument are not changed. The blanks and standards only show if the results may be wrong.')]
+                 'The results are not corrected. The blanks and standards only show if the results may be wrong.')]
         if st.correction_model == 'candidates':
             corr.append(('candidates', 'With the blank and one standard, and Plasmatti asks you', 'Plasmatti asks which standard to use when both are possible.'))
         return [
@@ -1578,7 +1588,7 @@ class RulesPanel(QWidget):
         self.alarm.setVisible(bool(wrong))
         self.correct_btn.setVisible(calibration.available(self.project))
         if wrong:
-            self.alarm_text.setText(wording.alarm_html(wrong, calibration.available(self.project)))
+            self.alarm_text.setText(core.own_unit(self.project, wording.alarm_html(wrong, calibration.available(self.project))))
         done = calibration.corrections(self.project)
         self.corrected.setVisible(bool(done))
         self.corrected_text.setText(' '.join(wording.calibration_sentence(done[e]) for e in sorted(done)).replace('mg/L', 'mg/\u2060L'))
@@ -2418,7 +2428,7 @@ class QuestionsPanel(QWidget):
         questions = [i for i in issues if i.get('type', 'question') == 'question']
         problems = [i for i in issues if i.get('type') == 'problem']
         if report['ready']:
-            self.summary.setText('There are no questions. Plasmatti recognized all solutions. Click Next.')
+            self.summary.setText('There are no questions. Click "Show all measurements" to see what each solution is, or click Next.')
             set_tone(self.summary, 'ok')
         else:
             parts = []
@@ -2477,6 +2487,13 @@ def ask_decimal_mark(parent, path):
     if not text:
         return 'auto'
     small, large = f'{float(text.replace(",", ".")):g}', text.replace(',', '')
+    answer = ui.ask3(parent, 'A number is not clear', f'Does the number {text} in {Path(path).name} mean {small} or {large}?', yes=small, no=large)
+    return {'yes': 'comma', 'no': 'dot'}.get(answer)
+
+
+def ask_export_decimal(parent, path, text):
+    """The decimal mark of an export whose numbers can mean two things: 'comma', 'dot' or None when canceled."""
+    small, large = text.replace(',', '.'), text.replace(',', '')
     answer = ui.ask3(parent, 'A number is not clear', f'Does the number {text} in {Path(path).name} mean {small} or {large}?', yes=small, no=large)
     return {'yes': 'comma', 'no': 'dot'}.get(answer)
 

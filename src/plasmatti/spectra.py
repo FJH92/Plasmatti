@@ -42,6 +42,7 @@ def instrument_spectra(path, key):
     replicate, sample type (0 sample, 101 calibration blank, 1..n calibration standard), name, the values,
     and the instrument's net intensity. Measurements that saturated before the reading have no spectrum."""
     out = {}
+    replicates = defaultdict(int)                # the replicates that the instrument measured, also without a spectrum
     with winlab_db.AccessDatabase(path) as db:
         means = {m['MeanIndex']: m for m in db.rows('Mean', key, columns=['ResultIndex', 'SampleIndex', 'MeanIndex', 'AnalyteName',
                                                                           'CalibCurveIndex', 'ConcInCalibUnits', 'ConcInSampUnits',
@@ -51,6 +52,7 @@ def instrument_spectra(path, key):
                          columns=['ResultIndex', 'SampleIndex', 'MeanIndex', 'ReplicateNumber', 'NetIntensityOrAbsorbance',
                                   'StartingWavelength', 'WavelengthIncrement', 'PointsInSpectralData', 'SpectralData']):
             n, data, m = r.get('PointsInSpectralData') or 0, r.get('SpectralData'), means.get(r['MeanIndex'])
+            replicates[r['MeanIndex']] += 1
             if not n or not data or len(data) < 8 * n or m is None:
                 continue
             channel = ' '.join(str(m['AnalyteName'] or '').split())
@@ -73,7 +75,8 @@ def instrument_spectra(path, key):
                 grid = out.get(' '.join(str(m['AnalyteName'] or '').split()))
                 if grid is not None:
                     grid.setdefault('standards', []).append({'mean': c['MeanIndex'], 'curve': c['CalibCurveIndex'],
-                                                             'conc': c['Concentration'], 'used': bool(c['UseThisStandard'])})
+                                                             'conc': c['Concentration'], 'used': bool(c['UseThisStandard']),
+                                                             'replicates': replicates[c['MeanIndex']]})
         # A calibration stored again later in the day with no standards of its own and exactly the same line is a
         # copy of the earlier one (seen on one day of 2026: the same coefficients stored three times). Its samples
         # are worked out with the copied calibration's refitted line: {copy: calibration with standards}.
@@ -500,6 +503,15 @@ def refuse_spectral_calibration(grid, channel, lines):
                          + ', '.join(f'{c:g}' for c in missing) + ' mg/L used by the instrument '
                          + ('have' if len(missing) > 1 else 'has') + ' no spectrum, so the calibration cannot be '
                          'refitted on the same standards. Not applied.')
+    count = defaultdict(int)
+    for s in grid['spectra']:
+        count[s['mean']] += 1
+    fewer = sorted({s['conc'] for s in grid.get('standards', []) if s['used'] and s['conc'] is not None
+                    and count[s['mean']] < s.get('replicates', 0)})
+    if fewer:
+        raise ValueError(f'{channel}: not every replicate of the calibration standard' + ('s ' if len(fewer) > 1 else ' ')
+                         + ', '.join(f'{c:g}' for c in fewer) + ' mg/L has a spectrum, so the calibration cannot be refitted '
+                         'on the same measurements. Not applied.')
     needed = {sp['curve'] for sp in grid['spectra'] if sp['type'] == 0 and sp['curve'] is not None}
     if needed - set(lines):
         raise ValueError(f'{channel}: a calibration used by the samples has fewer than two standards with a spectrum, '
@@ -552,6 +564,11 @@ def apply_spectral_window(project, grid, channel, window, applied_by='analyst'):
     if core.split_channel(channel)[0] in calibration.corrections(project):
         raise ValueError(f'The calibration of {core.split_channel(channel)[0]} was corrected in Step 4. Undo this first.')
     spectra_match_project(project, grid, channel)
+    with core.unchanged_on_error(project):       # an earlier window stays when this one cannot be used
+        return _apply_window(project, grid, channel, window, applied_by)
+
+
+def _apply_window(project, grid, channel, window, applied_by):
     if (project.extra_fields or {}).get(SPECTRAL_KEY, {}).get(channel):
         undo_spectral_window(project, channel, log=False)
     lines, _ = window_concentrations(grid, window)
@@ -720,17 +737,25 @@ def instrument_calibration(path, key):
 
 
 def calibration_readback(path, key):
-    """The calibration standards of one day read back on the instrument's own lines, for choosing the wavelengths:
-    {wavelength: [[concentration, read-back concentration], and so on]}, without the blank and without
-    standards the instrument did not use. A wavelength without a straight line that rises has no entry. When a
-    wavelength was calibrated more than once that day, the calibration used for most of the measurements is taken."""
+    """The calibration standards of one day read back on the instrument's own lines (see calibration_of_day)."""
+    return calibration_of_day(path, key)[0]
+
+
+def calibration_of_day(path, key):
+    """(points, failed) of one day, for choosing the wavelengths. points: the calibration standards read back on the
+    instrument's own lines, {wavelength: [[concentration, read-back concentration], and so on]}, without the blank and without
+    standards the instrument did not use. A wavelength without a straight line that rises has no entry. failed: the
+    wavelengths whose line does not rise; the instrument then reports 0 for every measurement. When a wavelength was
+    calibrated more than once that day, the calibration used for most of the measurements is taken."""
     best = {}
     for curve in instrument_calibration(path, key):
         check = calibration_check(curve)
         points = [[row['conc'], row['back']] for row in check['rows'] if row['conc'] and row['back'] is not None]
-        if check['no_line'] or not points or not (curve.get('slope') or 0) > 0:
+        no_line = check['no_line'] or (curve.get('linear') and curve.get('slope') is not None and curve['slope'] <= 0)
+        if not no_line and (not points or not (curve.get('slope') or 0) > 0):
             continue
         measured = len(curve.get('samples') or [])
         if curve['channel'] not in best or measured > best[curve['channel']][0]:
-            best[curve['channel']] = (measured, points)
-    return {channel: points for channel, (_, points) in best.items()}
+            best[curve['channel']] = (measured, None if no_line else points)
+    return ({channel: points for channel, (_, points) in best.items() if points is not None},
+            sorted(channel for channel, (measured, points) in best.items() if points is None and measured))

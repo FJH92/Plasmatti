@@ -272,9 +272,30 @@ def _mv(name, sub=None):
     return _msub(_mr(name), _mt(sub) if sub and not sub[0].isalpha() else _mr(sub)) if sub else _mr(name)
 
 
-def _correction_formulas(doc, project, model, x_bar):
+def _drift_formulas(doc, x_bar):
+    """Steps 2 to 4 for elements without a standard, corrected with the drift solution."""
+    doc.heading(2, 'Steps 2 to 4: Drift solution')
+    doc.lead('The drift solution is measured several times in the session. Its value at the time of each measurement, R(i), is '
+             'calculated between the drift solutions before and after it. The correction factor f compares it with the first drift '
+             'solution, R(1).')
+    doc.math([_mr('f') + _md(_mr('i')) + _mt(' = ') + _mf(_mr('R') + _md(_mt('1')), _mr('R') + _md(_mr('i'))),
+              _mr('C') + _mt(' = ') + x_bar + _mt(' × ') + _mr('f') + _md(_mr('i')) + _mt(' − ') + _mr('B') + _md(_mr('i'))])
+    doc.para('Each sample blank is multiplied by its own factor before B is calculated between the blanks. The SD is multiplied by '
+             'f. A drift solution with an RSD above ' + f'{core.CORRECTED_RSD_LIMIT:g} % is not used.')
+
+
+def _correction_formulas(doc, project, model, x_bar, analysis):
     """Steps 2 to 4: the blank subtraction and the correction with the standards."""
     st = project.settings
+    drift = sorted({r.element for r in analysis.results if any(n.startswith(core.DRIFT_NOTE_START) for n in r.notes)})
+    elements = {r.element for r in analysis.results if 'BLOCKED' not in r.flags}
+    if drift:
+        _drift_formulas(doc, x_bar)
+        if not elements - set(drift):
+            return
+        doc.para(f'This was used for {wording.names(drift)}. The other elements were corrected as follows.')
+    one = sorted({r.element for r in analysis.results if r.cal_slope is not None and r.cal_intercept == 0
+                  and len(core._planned_levels(project, r.element)) == 1})
     doc.heading(2, 'Step 2: Sample blank')
     blanks = [a for a in project.assignments.values() if a.role in ('Sample blank', 'Both blanks')]
     if len(blanks) == 1:
@@ -286,6 +307,10 @@ def _correction_formulas(doc, project, model, x_bar):
                  + _mf(_mr('i') + _mt(' − ') + _mr('a'), _mr('b') + _mt(' − ') + _mr('a')) + _mt(' × ')
                  + _md(_mv('B', 'b') + _mt(' − ') + _mv('B', 'a')),
                  _mr('y') + _mt(' = ') + x_bar + _mt(' − ') + _mr('B') + _md(_mr('i'))])
+
+    if len(blanks) > 1:
+        doc.para('If the blanks before and after a sample differ by more than the limit and by more than 10 % of the result, the result is '
+                 'marked with \u2021. This does not change the calculation.')
 
     doc.heading(2, 'Step 3: Standards')
     doc.lead('The standard blank is subtracted from each standard. The standards are also measured before (p) and after (q) the '
@@ -306,6 +331,9 @@ def _correction_formulas(doc, project, model, x_bar):
         doc.math([_mr('C') + _mt(' = ') + L1 + _mt(' + ') + _mf(_mr('y') + _mt(' − ') + S1, _mr('a')),
                   _mr('a') + _mt(' = ') + _mf(S2 + _mt(' − ') + S1, L2 + _mt(' − ') + L1)],
                  'when y is higher than the low standard (a is the slope)')
+        if one:
+            doc.para(f'The session has only one standard concentration for {wording.names(one)}. There, the first formula is used for '
+                     'all values of y.')
         doc.para('The SD is divided by the slope of the line. If the replicates lie on both sides of the low standard, each one is '
                  'converted separately, and the mean and the SD are calculated from these values.')
     else:
@@ -353,7 +381,8 @@ def _calc_formulas(doc, project, analysis, solid, dry, unit):
         doc.table([['Replicates n'] + [str(k) for k in core.DIXON_Q95],
                    ['Q at 95 %'] + [f'{v:.3f}' for v in core.DIXON_Q95.values()]],
                   [1700] + [700] * len(core.DIXON_Q95), size=17)
-        doc.para(f'{tested} The values in the table are from Rorabacher, Anal. Chem. 63 (1991) 139–146.')
+        doc.para(f'{tested} The test is used with 4 to 10 replicates. The values in the table are from Rorabacher, Anal. Chem. 63 '
+                 '(1991) 139–146.')
     elif rule == 'grubbs':
         doc.lead("Plasmatti then looks for an outlying replicate with Grubbs' test at 95 %. It tests only the replicate that is farthest "
                  'from the mean, and only once.')
@@ -363,7 +392,7 @@ def _calc_formulas(doc, project, analysis, solid, dry, unit):
         doc.table([['Replicates n'] + [str(k) for k in ns],
                    ['G at 95 %'] + [f'{core.grubbs_critical(k):.3f}' for k in ns]],
                   [1700] + [700] * len(ns), size=17)
-        doc.para(f'{tested} The values in the table are (n − 1)/√n × √(t² / (n − 2 + t²)). Here, t is the upper 0.05/(2n) point of '
+        doc.para(f'{tested} The test is used with 4 to 30 replicates. The values in the table are (n − 1)/√n × √(t² / (n − 2 + t²)). Here, t is the upper 0.05/(2n) point of '
                  "Student's t with n − 2 degrees of freedom (Grubbs, Technometrics 11 (1969) 1–21).")
     if any(getattr(a, 'replicate_exclusions', None) for a in project.assignments.values()):
         doc.para('Replicates that were removed by hand are listed with the reason. For these results, the test is not used.')
@@ -379,7 +408,7 @@ def _calc_formulas(doc, project, analysis, solid, dry, unit):
         doc.heading(2, 'Step 4: Correction')
         doc.para('There is no correction. The concentration C of the measured solution is the mean from step 1.')
     else:
-        _correction_formulas(doc, project, model, x_bar)
+        _correction_formulas(doc, project, model, x_bar, analysis)
 
     doc.heading(2, 'Step 5: Result')
     if solid:
@@ -414,7 +443,7 @@ def _calc_formulas(doc, project, analysis, solid, dry, unit):
         doc.para('No limits were given, so no result is shown as below a limit.')
     base = 'mg/kg' if solid else 'mg/L'
     doc.para('Numbers below 10 are shown with three decimals, below 100 with two, below 1000 with one, and larger numbers without '
-             'decimals. The SD has one more decimal.' + (f' This is decided with the value in {base}.' if unit != base else ''))
+             'decimals. A number below 0.0005 is shown with two significant digits. The SD has one more decimal.' + (f' This is decided with the value in {base}.' if unit != base else ''))
 
     doc.heading(2, 'Choice of the wavelength')
     bases = set(analysis.channel_basis.values())
@@ -774,6 +803,7 @@ def write_calculation_docx(project, analysis, path):
             doc.table(rows, [1100, 2600, 2400, 1700, _DX_TEXT_W - 7800], size=17)
     else:
         doc.para('There are no results to check.')
+    doc.body = [core.own_unit(project, x) for x in doc.body]
     doc.save(path, f'Detailed explanations - {run_name}',
              [f'{core.APP_NAME}  |  Detailed explanations  |  {run_name}'])
     return checks

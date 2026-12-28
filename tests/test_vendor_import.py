@@ -10,7 +10,7 @@ from pathlib import Path
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 HERE = Path(__file__).resolve().parents[1]
-from plasmatti_target import load
+from plasmatti_target import HAVE_QT, load
 
 P, COMMAND, COMMAND_ENV = load()
 
@@ -239,6 +239,45 @@ class UnitGivenByTheUser(unittest.TestCase):
             given = subprocess.run(command + ['--unit', 'µg/L'], capture_output=True, text=True, env=COMMAND_ENV)
             self.assertNotIn('unit of the concentrations is not given', given.stderr)
 
+    def test_the_decimal_mark_on_the_command_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'run.csv'
+            path.write_text('Sample ID;Line;Conc.;Units\nBlank;Ca 317.933;0;mg/L\nLake;Ca 317.933;1,234;mg/L\n', encoding='utf-8')
+            command = COMMAND + ['analyze', '--replicates', str(path), '--output', str(Path(tmp) / 'out')]
+            without = subprocess.run(command, capture_output=True, text=True, env=COMMAND_ENV)
+            self.assertIn('--decimal', without.stderr)
+            given = subprocess.run(command + ['--decimal', 'comma'], capture_output=True, text=True, env=COMMAND_ENV)
+            self.assertNotIn('can mean', given.stderr)
+
+    @unittest.skipUnless(HAVE_QT, 'PySide6 not installed')
+    def test_the_unit_is_asked_again_for_a_new_content(self):
+        from unittest import mock
+        from PySide6.QtWidgets import QApplication
+        QApplication.instance() or QApplication([])
+        from plasmatti.gui import widgets, wizard
+        window = wizard.PlasmattiWizard()
+        self.addCleanup(window.close)
+        page = window.page(window.pageIds()[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'run.csv'
+            text = ('Sample ID,Line,Conc.,Units\nBlank,Ca 317.933,0.0,\nLake,Ca 317.933,{},\nBlank,Ca 317.933,0.0,\n')
+            answers = []
+            for number, value, unit in ((1, '2.5', 'mg/L'), (2, '2500.5', 'µg/L'), (2, '2500.5', None)):
+                if unit:
+                    path.write_text(text.format(value), encoding='utf-8')
+                page.set_sources([str(path)], '')
+                with mock.patch.object(widgets, 'ask_export_unit', side_effect=lambda *a: answers.append(unit) or unit):
+                    page.validatePage()
+                self.assertEqual(len(answers), number)
+                self.assertAlmostEqual({r.sample_id: r.raw_mean for r in window.project.readings}['Lake'], 2.5, places=2)
+            path.write_text(text.format('"1,234"').replace('0.0', '0').replace(',\n', ',mg/L\n'), encoding='utf-8')
+            page.set_sources([str(path)], '')
+            with mock.patch.object(widgets, 'ask_export_decimal', return_value='comma') as asked:
+                page.validatePage()
+            asked.assert_called_once()
+            self.assertAlmostEqual({r.sample_id: r.raw_mean for r in window.project.readings}['Lake'], 1.234)
+
+    @unittest.skipUnless(HAVE_QT, 'PySide6 not installed')
     def test_the_window_asks_and_never_chooses_itself(self):
         from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QPushButton

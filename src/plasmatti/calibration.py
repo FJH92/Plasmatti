@@ -64,8 +64,10 @@ def wrong_standards(project, tolerance=None):
     selected = core.choose_channels(draft, ctx)[0]
     out = []
     for element, channel in sorted(selected.items()):
-        wrong = [(100 * (value / level - 1), level, value) for level, pair in ctx.standards(element, channel).items()
-                 for _, value in pair if abs(value / level - 1) > tolerance]
+        # the standards around every block of samples, also those that read zero or less
+        wrong = [(100 * (value / level - 1), level, value)
+                 for level, *pair in core.standards_everywhere(ctx, element, channel)
+                 for _, value in pair if abs(value / level - 1) > tolerance + 1e-9]
         if wrong:
             pct, level, value = max(wrong, key=lambda x: abs(x[0]))
             ways = {'high' if x[0] > 0 else 'low' for x in wrong}
@@ -150,7 +152,7 @@ def known_standards(project, curve):
     measured = {s['measurement'] for s in curve['samples']}
     names = {r.sequence: r.sample_id for r in project.readings if r.channel == curve['channel']}
     out = {}
-    for level, pair in core.CorrectionContext(draft).standards(element, curve['channel']).items():
+    for level, *pair in core.standards_everywhere(core.CorrectionContext(draft), element, curve['channel']):
         for sequence, value in pair:
             if sequence in measured:
                 out[(level, sequence)] = {'level': level, 'measurement': sequence, 'name': names.get(sequence, ''), 'reading': value}
@@ -168,8 +170,7 @@ def propose(project, curves, element, channel):
 
     As few standards as possible are left out, and at least KEEP_AT_LEAST stay. Of the choices with the same number, the one
     with the smallest average error of the known standards over all wavelengths of the element is taken, because a wrong
-    solution is wrong at every wavelength. Every known standard must then be within 10 % (the average of the measurements
-    of one standard)."""
+    solution is wrong at every wavelength. Every measurement of the known standards must then be within 10 %."""
     tolerance = 100 * core.STANDARD_CHECK_TOLERANCE
     mine = element_curves(curves, element)
     curve = main_curve(mine, channel)
@@ -184,17 +185,15 @@ def propose(project, curves, element, channel):
         return []
 
     def fits(line):
-        levels = {}
-        for k in known[id(curve)]:
-            levels.setdefault(k['level'], []).append(moved(curve, line, k['reading']))
-        return all(abs(100 * (sum(v) / len(v) / level - 1)) <= tolerance for level, v in levels.items())
+        return all(abs(100 * (moved(curve, line, k['reading']) / k['level'] - 1)) <= tolerance + 1e-9 for k in known[id(curve)])
     if fits(new_line(curve, ())):
         return []
+    different = min(KEEP_AT_LEAST, len({p['conc'] for p in standards}))      # concentrations that must stay
     for number in range(1, len(standards) - KEEP_AT_LEAST + 1):
         good = []
         for drop in itertools.combinations(standards, number):
             left_out = {p['measurement'] for p in drop}
-            if len({p['conc'] for p in standards if p['measurement'] not in left_out}) < 2:
+            if len({p['conc'] for p in standards if p['measurement'] not in left_out}) < different:
                 continue
             line = new_line(curve, left_out)
             if line is None or not fits(line) or _error(curve, line, known[id(curve)]) > (1 - SMALLEST_GAIN) * now:
@@ -216,6 +215,11 @@ def apply(project, curves, element, left_out, proposed=False):
     """Leaves out these calibration standards (their measurements) for all wavelengths of the element, fits the lines again
     and calculates every measurement of these wavelengths again. The instrument's values are kept, so undo() restores them.
     Returns the record that is stored in the project."""
+    with core.unchanged_on_error(project):       # an earlier correction stays when this one cannot be used
+        return _apply(project, curves, element, left_out, proposed)
+
+
+def _apply(project, curves, element, left_out, proposed):
     undo(project, element, log=False)
     left_out = sorted(set(left_out))
     if not left_out:
@@ -318,6 +322,16 @@ def report_sentences(project, element):
         out.append(f'The calibration at {wording.names(record["not_corrected"])} could not be corrected.')
     out.append('The values of the instrument are kept in the project file.')
     return out
+
+
+def highest_kept(project, channel):
+    """The highest calibration standard that is still used at this wavelength, when the user left out a higher one; else
+    None."""
+    record = corrections(project).get(core.split_channel(channel)[0])
+    kept = [x for x, _ in ((record or {}).get('readback') or {}).get(channel) or []]
+    if not kept or not any((s['conc'] or 0) > max(kept) for s in record['standards']):
+        return None
+    return max(kept)
 
 
 def original_values(project, reading):

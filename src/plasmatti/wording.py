@@ -45,6 +45,8 @@ def special_texts(r, all_marks=True):
         out.append('Above the highest standard' + ('' if getattr(r, 'dilution_used', None) is False else '. Dilute and measure again'))
     if all_marks and _mark(r, 'STANDARD_OFF'):
         out.append(f'A standard was more than {100 * core.STANDARD_CHECK_TOLERANCE:.0f} % wrong')
+    if all_marks and _mark(r, 'BLANKS_DIFFER'):
+        out.append('The sample blanks before and after it were different')
     if all_marks and _mark(r, 'BLANK_OFF'):
         out.append('The sample blank was not close to zero')
     for f in r.flags:
@@ -127,15 +129,24 @@ def mark_lines(analysis):
         lines.append(f'{DAGGER} A standard was more than {100 * core.STANDARD_CHECK_TOLERANCE:.0f} % wrong, so this result may '
                      'be less accurate.')
     if DOUBLE_DAGGER in used:
-        lines.append(f'{DOUBLE_DAGGER} The sample blank was not close to zero, so this result may be less accurate.')
+        differ = any(_mark(r, 'BLANKS_DIFFER') for r in analysis.results)
+        lines.append(f'{DOUBLE_DAGGER} ' + ('The sample blanks before and after this sample were different' if differ else
+                                            'The sample blank was not close to zero') + ', so this result may be less accurate.')
     return lines
 
 
 def dilution_lines(analysis):
     """The lines about samples that were measured at more than one dilution."""
     starred = [r for r in analysis.results if _mark(r, 'RECOMMENDED')]
+    against = defaultdict(list)
+    for r in analysis.results:
+        if core.NO_DILUTION_RECOMMENDED in r.dilution_note:
+            against[r.dilution_group].append(r.element)
+    refused = ['No dilution is recommended for these samples, because the least diluted result is below the limit and a diluted one is '
+               'above it: ' + '; '.join(f'{name} ({", ".join(sorted(els))})' for name, els in against.items())
+               + '. Check the names, the dilutions and the blanks.'] if against else []
     if not starred:
-        return []
+        return refused
     lines = [f'{STAR} Plasmatti recommends this dilution of the sample for this element. All dilutions are shown.']
     unchecked = defaultdict(list)
     for r in starred:
@@ -144,7 +155,18 @@ def dilution_lines(analysis):
     if unchecked:
         lines.append('These recommended results could not be compared with another dilution: '
                      + '; '.join(f'{name} ({", ".join(sorted(els))})' for name, els in unchecked.items()) + '.')
-    return lines
+    return lines + refused
+
+
+def other_wavelength_lines(analysis):
+    """One line for each result that was calculated at another wavelength than the rest of its element, with the limit
+    there: the table shows only the limit of the wavelength of the element."""
+    out = []
+    for r in analysis.results:
+        if 'OTHER_WAVELENGTH' in r.flags and 'BLOCKED' not in r.flags:
+            limit = f', where the {limit_kind(r.limit_kind)} is {core.format_dl(float(f"{r.dl:.4g}"))} {r.units}' if r.dl is not None else ''
+            out.append(f'{r.element} of {r.report_name} was calculated at another wavelength ({r.channel}){limit}.')
+    return out
 
 
 def mass_basis(project):
@@ -155,9 +177,8 @@ def mass_basis(project):
     return 'the dry mass of the sample' if st.reporting_basis == 'dry' else 'the mass of the sample as it was weighed'
 
 
-def table_lines(project, analysis, one_limit=False, own_limits=False):
-    """The lines under the table with the results. one_limit: a solid with one limit for an element (the average of the
-    samples); own_limits: the limits of the samples are listed separately."""
+def table_lines(project, analysis, own_limits=False):
+    """The lines under the table with the results. own_limits: the limits of the solid samples are listed separately."""
     st = project.settings
     lines = []
     kinds = sorted({limit_kind(r.limit_kind) for r in analysis.results if r.dl is not None}, reverse=True)
@@ -171,6 +192,7 @@ def table_lines(project, analysis, one_limit=False, own_limits=False):
         if diluted and st.sample_type != 'Solid' and st.dilution_limit_policy == 'scale_with_dilution':
             text += ' For a diluted sample, it is multiplied by the dilution factor.'
         lines.append(text)
+    lines += other_wavelength_lines(analysis)
     lines += mark_lines(analysis)
     if any(isinstance(r.report_sd, float) for r in analysis.results):
         lines.append('SD shows how much the replicates of one solution differ. It is not the total uncertainty of the result.')
@@ -178,12 +200,9 @@ def table_lines(project, analysis, one_limit=False, own_limits=False):
         unit = core.report_unit(st)
         lines.append(f'{unit} refers to {mass_basis(project)}.')
         if kinds and st.limit_policy == 'sample_specific':
-            if one_limit:
-                lines.append(f'The {kind} is the average of the values of all samples, rounded up. If a sample has a higher {kind} '
-                             f'and its result is lower than that, its own {kind} is shown.')
             if own_limits:
-                lines.append(f'The {kind} depends on the mass, the volume and the dilution of each sample. Here the values are '
-                             f'very different, so the {kind} of each sample is listed separately.')
+                lines.append(f'The {kind} depends on the mass, the volume and the dilution of each sample, so it is listed for each '
+                             'sample.')
             lines.append(f'{kind if kind != "limit" else "Limit"} in mg/kg = {kind} in mg/L \u00d7 final volume (mL) / mass (g) \u00d7 '
                          'dilution factor')
     elif st.sample_type == core.SOLID_CALIBRATED:
@@ -305,8 +324,8 @@ def standard_check_sentence(check):
     seqs = check.get('sequences') or [None, None]
     shown = [f'{x:.3f}' if 0.01 <= abs(x) < 10 else f'{x:.4g}' for x in (check['before'], check['after'])]
     if seqs[0] == seqs[1] and seqs[0] is not None:
-        return f'The {level} mg/L standard read {shown[0]}.'
-    return f'The {level} mg/L standard read {shown[0]} before and {shown[1]} after the samples.'
+        return f'The {level} {check.get("unit", "mg/L")} standard read {shown[0]}.'
+    return f'The {level} {check.get("unit", "mg/L")} standard read {shown[0]} before and {shown[1]} after the samples.'
 
 
 def checks_to_show(analysis):

@@ -70,7 +70,8 @@ def build_parser():
     g.add_argument('--sample-info', help='Preparation table (CSV/TSV/XLSX): Sequence or Sample, Report name, Include, '
                                        'Dilution, Mass (g), Volume (mL), Moisture (%%)')
     g.add_argument('--decimal', choices=['auto', 'dot', 'comma'], default='auto',
-                   help='Decimal separator in the files of --dissolution and --sample-info (default: found from the numbers)')
+                   help='Decimal mark in the files of --dissolution and --sample-info, and in the export of another instrument when its '
+                        'numbers are not clear (default: found from the numbers)')
     g.add_argument('--dissolution', help='Dissolution file (XLS/XLSX/CSV) with the weighed mass of each solid sample; '
                                          'the final volume may be a column or written once, for example "to 50 ml"')
     g.add_argument('--accept-dilution-suggestions', action='store_true', help='Use dilutions suggested by names such as "1:10"')
@@ -153,9 +154,16 @@ def cli_main(argv=None):
             details = {}
             mdb = [x for x in paths if winlab_db.is_instrument_database(x)]
             session = winlab_db.find_session(mdb[0], args.day) if mdb and args.day else None
+            def load(decimal=None):
+                return importers.load_files(paths, autosampler_path=autosampler, details=details, session=session, unit=args.unit,
+                                            decimal=decimal)
             try:
-                readings, notes = importers.load_files(paths, autosampler_path=autosampler, details=details,
-                                                       session=session, unit=args.unit)
+                try:
+                    readings, notes = load()
+                except vendor_exports.VendorDecimalUnclear as exc:
+                    if args.decimal == 'auto':
+                        raise ValueError(f'{exc} Or give the decimal mark with --decimal.') from None
+                    readings, notes = load(args.decimal)
             except vendor_exports.VendorUnitMissing as exc:
                 raise ValueError(f'{exc} Give the unit with --unit.') from None
             if args.unit and not details.get('export_profile'):

@@ -138,16 +138,17 @@ class DilutionChoice(unittest.TestCase):
 
     def test_least_diluted_below_the_limit_gets_the_star(self):
         a = result(1, 'Soil 4', 'Ca', 0.005, 1, flags=['BELOW_LOQ'])
-        b = result(2, 'Soil 4 10x', 'Ca', 0.15, 10)         # 1.5 times the limit in the solution
+        b = result(2, 'Soil 4 10x', 'Ca', 0.05, 10, flags=['BELOW_LOQ'])
         self.run_choice([a, b])
         self.assertTrue(a.dilution_used)
         self.assertIn('RECOMMENDED', a.marks)
         self.assertNotIn('RECOMMENDED', b.marks)
         self.assertNotIn('DILUTIONS_DIFFER', a.flags)
         c = result(3, 'Soil 5', 'Ca', 0.005, 1, flags=['BELOW_LOQ'])
-        d = result(4, 'Soil 5 10x', 'Ca', 50.0, 10)         # 500 times the limit: something is wrong
+        d = result(4, 'Soil 5 10x', 'Ca', 0.15, 10)         # above its limit: it contradicts the other one
         self.run_choice([c, d])
         self.assertTrue(c.dilution_used)
+        self.assertNotIn('RECOMMENDED', c.marks + d.marks)
         self.assertIn('DILUTIONS_DIFFER', c.flags)
         self.assertEqual(c.category, 'attention')
 

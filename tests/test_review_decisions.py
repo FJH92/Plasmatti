@@ -128,20 +128,19 @@ class ReportCells(unittest.TestCase):
         ch = analysis.selected_channels[el]
         rs = [r for r in analysis.results if r.element == el and r.channel == ch and 'BLOCKED' not in r.flags]
         self.assertGreater(len(rs), 2)
-        for r in rs:                   # limits 1.0 and, for the last sample, 1.4: average 1.0x, within 1.5 x
+        for r in rs:
             r.dl, r.dilution_used = 1.0, None
             r.flags = [f for f in r.flags if not f.startswith('BELOW_')]
             r.report_value, r.report_sd = 5.0, 0.1
-        last = rs[-1]
-        last.dl, last.report_value = 1.4, 1.3   # above the average limit, below its own
+        first, last = rs[0], rs[-1]
+        first.report_value = 1.1                # above its own limit, below the limit of the last sample
+        last.dl, last.report_value = 1.4, 1.3
         last.flags.append('BELOW_LOQ')
         last.reported = '<1.4'
-        common = P.common_solid_limits(project, analysis)
-        self.assertIsNotNone(common.get(el))
-        self.assertLess(common[el], 1.3)
         cells, _ = self.report(project, analysis)
         name_row = next(r for r in cells if last.report_name in r)
         self.assertTrue(any(isinstance(v, str) and v.startswith('< 1.4') for v in name_row), name_row)
+        self.assertIn(1.1, next(r for r in cells if first.report_name in r))
 
 
 class SolidCalibratedLimitRow(unittest.TestCase):

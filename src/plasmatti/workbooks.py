@@ -180,28 +180,6 @@ def _report_text(text):
     return '< ' + text[1:] if isinstance(text, str) and text.startswith('<') and not text.startswith('< ') else text
 
 
-def round_limit_up(x):
-    """A limit rounded UP to a simple number, so that it is never lower than the calculated one: steps of 5 in the
-    second digit (24.92 -> 25, 0.21 -> 0.25, 25.31 -> 30), steps of 1 when the number starts with 1
-    (1.03 -> 1.1, 0.0123 -> 0.013), so a limit is never raised by more than about 25 %."""
-    from decimal import Decimal, ROUND_CEILING
-    v = Decimal(f'{float(x):.10g}')             # 1.3000000000000003 (floating-point noise) is 1.3, not above it
-    if v <= 0:
-        return float(v)
-    e = v.adjusted()                             # position of the first digit
-    lead = int(v.scaleb(-e))                     # the first digit
-    step = Decimal(1 if lead == 1 else 5).scaleb(e - 1)
-    return float((v / step).to_integral_value(rounding=ROUND_CEILING) * step)
-
-
-def _limit_number_text(x):
-    from decimal import Decimal
-    return format(Decimal(repr(float(x))).normalize(), 'f')
-
-
-COMMON_LIMIT_SPREAD = 1.5      # one limit per element only when the highest is at most 1.5 x the lowest
-
-
 def report_rows(analysis):
     """The rows of the results workbooks: [(sequence, name)] in measurement order and {row: {element: result}}.
     Every dilution of a sample has its own row; the recommended result of each element carries a star
@@ -210,25 +188,6 @@ def report_rows(analysis):
     for r in analysis.results:
         by_sample[(r.sequence, r.report_name)][r.element] = r
     return sorted(by_sample, key=lambda k: k[0]), by_sample
-
-
-def common_solid_limits(project, analysis):
-    """For the researcher's report of solid samples with a limit per sample: per element, the average of the
-    per-sample limits rounded up (round_limit_up), or None when the
-    samples' limits differ too much (highest > 1.5 x lowest) and each sample keeps its own limit."""
-    if project.settings.sample_type != 'Solid' or project.settings.limit_policy != 'sample_specific':
-        return {}
-    by_el = defaultdict(list)
-    for r in analysis.results:
-        # only results on the element's chosen wavelength (a result on another wavelength keeps its own limit)
-        if (r.dl is not None and r.dl > 0 and 'BLOCKED' not in r.flags and r.dilution_used is not False
-                and r.channel == analysis.selected_channels.get(r.element)):
-            by_el[r.element].append(r.dl)
-    out = {}
-    for el, limits in by_el.items():
-        out[el] = (round_limit_up(sum(limits) / len(limits)) if max(limits) <= COMMON_LIMIT_SPREAD * min(limits)
-                   else None)
-    return out
 
 
 def _rounded_limit_text(text, uf=1.0):
@@ -279,7 +238,6 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
         weight_col = col
     blocks = [('solution', 'mg/L')] if solid and color else []   # the researcher's report: mg/kg only
     blocks.append(('main', core.report_unit(project.settings)))
-    common = common_solid_limits(project, analysis) if not color else {}
     positions = []   # (block, element, column)
     for bi, (block, unit) in enumerate(blocks):
         if bi:
@@ -348,24 +306,8 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
                 continue
             value, sd, numeric = _quant(r, solution=(block == 'solution'))
             symbols = core.mark_symbols(r) if block == 'main' else ''
-            lim = (common.get(el) if block == 'main' and r.channel == analysis.selected_channels.get(el)
-                   and r.dilution_used is not False else None)
-            own_limit = False
-            if lim is not None and 'BLOCKED' not in r.flags:
-                # one limit for the element (the average of the samples' limits, rounded up): below it is
-                # "< limit". At or above it the number is shown, unless the result is below its own sample's
-                # limit: then it stays "<" its own limit (F1: an average limit does not make it quantifiable).
-                below_own = any(f.startswith('BELOW_') for f in r.flags)
-                if r.report_value is not None and r.report_value >= lim and not below_own:
-                    if not numeric:
-                        value, sd, numeric = r.report_value, (r.report_sd if r.report_sd is not None else core.NO_SD), True
-                elif r.report_value is not None and r.report_value >= lim:
-                    own_limit = True
-                else:
-                    value, sd, numeric = '< ' + _limit_number_text(lim), core.NO_SD, False
             shown = _report_text(value)
-            if (not numeric and block == 'main' and solid and (lim is None or own_limit)
-                    and project.settings.limit_policy == 'sample_specific'):
+            if not numeric and block == 'main' and solid and project.settings.limit_policy == 'sample_specific':
                 shown = _rounded_limit_text(shown, uf_report)
             if not numeric and symbols and isinstance(shown, str) and shown.startswith('<'):
                 shown += symbols
@@ -414,8 +356,6 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
         elif solid and project.settings.limit_policy == 'lab_stored':
             ch = analysis.selected_channels.get(el) or (rs[0].channel if rs else '')
             base = project.channels[ch].dl_mg_kg if ch in project.channels else None
-        elif solid and common.get(el) is not None:
-            base = common[el]
         elif solid:
             base = None
         else:
@@ -424,7 +364,7 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
             calibrated_solid = project.settings.sample_type == core.SOLID_CALIBRATED
             base = ((project.channels[ch].dl_mg_kg if calibrated_solid else project.channels[ch].dl_mg_l)
                     if ch in project.channels else None)
-        if base is not None and block != 'solution' and not (solid and common.get(el) is not None):
+        if base is not None and block != 'solution':
             base = float(f'{base * uf_report:.12g}')   # the limit in the unit of this block (0.01 mg/L = 10 µg/L)
         each = (base is None and solid and block == 'main' and project.settings.limit_policy == 'sample_specific'
                 and any(r.dl is not None for r in rs))
@@ -440,8 +380,7 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
         ws.merge_cells(start_row=row, start_column=c, end_row=row, end_column=c + 1)
     row += 1
     if own_limits:
-        # The limit of each sample, for the elements without one limit for all samples (for example when
-        # the results of one element come from different dilutions: 0.298 and 29.84 mg/kg).
+        # The limit of each sample of a solid: it depends on its mass, volume and dilution.
         row += 1
         head = ws.cell(row, 2, f'{kind} of each sample')
         head.font, head.border = bold, box
@@ -471,8 +410,7 @@ def write_researcher_workbook(project, analysis, path, prep_status=None, ident_s
                 ws.merge_cells(start_row=row, start_column=c, end_row=row, end_column=c + 1)
             row += 1
     first = wording.first_lines(project)                # in bold before the other lines
-    lines = wording.table_lines(project, analysis, one_limit=any(v is not None for v in common.values()),
-                                own_limits=bool(own_limits))
+    lines = wording.table_lines(project, analysis, own_limits=bool(own_limits))
     for text in first:
         ws.cell(row, 2, text).font = bold
         row += 1
@@ -614,7 +552,7 @@ def calculation_columns(project, analysis):
     cols += [(f'Result ({unit})', lambda r: r.report_value if 'BLOCKED' not in r.flags else None),
              ('SD', lambda r: r.report_sd if 'BLOCKED' not in r.flags else None), ('Limit', lambda r: r.dl),
              ('Status', lambda r: wording.status_text(r) if 'BLOCKED' not in r.flags else f'Not calculated. {wording.reason_text(r)}')]
-    return cols
+    return [(core.own_unit(project, title), value) for title, value in cols]
 
 
 def calculation_formula(project, analysis):
@@ -625,14 +563,17 @@ def calculation_formula(project, analysis):
         text = 'Measured solution = mean.'
     elif 'Slope' in titles:
         text = 'Measured solution = (mean \u2212 sample blank \u2212 intercept) / slope.'
-    elif 'Standard (mg/L)' in titles:
+    elif any(t.startswith('Standard (') for t in titles):
         text = 'Measured solution = (mean \u2212 sample blank) / correction factor.'
     else:
-        text = 'Measured solution = mean / correction factor \u2212 sample blank.'
+        text = 'Measured solution = mean / correction factor \u2212 sample blank. The sample blank is already divided by its own factor.'
     text += ' Result = measured solution \u00d7 dilution factor' + (' \u00d7 final volume / mass.' if st.sample_type == 'Solid' else '.')
     factor = core.unit_choices(st.sample_type)[core.report_unit(st)]
     if factor != 1:
         text += f' The result in {core.report_unit(st)} is this value \u00d7 {factor:g}.'
+    if any(r.statistics_basis.startswith('corrected retained replicates') for r in analysis.results):
+        text += (' If the replicates lie on both sides of the low standard, each one is calculated separately with its own line, '
+                 'and the result is their mean. The slope and the intercept in the table are then those of the mean only.')
     return text
 
 

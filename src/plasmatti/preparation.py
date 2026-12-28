@@ -32,7 +32,6 @@ from . import importers
 # project. Name-derived dilution suggestions (``Sample 1:10``) are computed on
 # demand and only become values when explicitly accepted.
 
-SUGGESTION_RE = re.compile(r'(?<!\d)1\s*:\s*(\d+(?:\.\d+)?)\s*$')
 # A dilution written at the end of a name: "1:10", "100x", "100 x", "x100", also in brackets ("(100x)").
 # The mark must stand apart from the rest of the name, so "K382" or "MgCl2 1:2 HNO3+H2O2" are not marks.
 DILUTION_MARK_RE = re.compile(
